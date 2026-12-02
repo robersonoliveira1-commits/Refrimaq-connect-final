@@ -29,21 +29,25 @@ import SiteVisitsTab from './SiteVisitsTab';
 import SiteBannersTab from './SiteBannersTab';
 import { getBannerScheduleStatus, getLocalTodayIso } from '../lib/siteBannersEngine';
 import {
+  MAX_SITE_PRODUCT_IMAGES,
   SITE_CATEGORIES,
   SITE_PRODUCTS_ADD_ITEM_CODE_SQL,
   SITE_PRODUCTS_SETUP_SQL,
   SiteCategoryId,
   SiteProductRow,
   buildSiteCatalogCsv,
-  embedItemCodeInDescription,
+  embedProductMetadataInDescription,
   filterSiteProducts,
   formatSitePrice,
   getSiteCategoryLabel,
+  isMissingGalleryUrlsColumnError,
   isMissingItemCodeColumnError,
   isMissingSiteProductsTableError,
   normalizeItemCode,
+  normalizeSiteProductImages,
   parseSitePriceInput,
   resolveSiteMediaUrl,
+  resolveSiteProductImages,
   resolveSiteProductItemCode,
   slugifySiteProduct,
   stripItemCodeTag,
@@ -70,7 +74,7 @@ interface ProductFormState {
   priceText: string;
   specs: string;
   description: string;
-  image_url: string;
+  gallery_urls: [string, string, string];
   featured: boolean;
   active: boolean;
   sort_order: string;
@@ -87,11 +91,16 @@ const BLANK_FORM: ProductFormState = {
   priceText: '',
   specs: '',
   description: '',
-  image_url: '',
+  gallery_urls: ['', '', ''],
   featured: false,
   active: true,
   sort_order: '0',
 };
+
+function toThreeImageSlots(urls: string[]): [string, string, string] {
+  const clean = normalizeSiteProductImages(urls, MAX_SITE_PRODUCT_IMAGES);
+  return [clean[0] ?? '', clean[1] ?? '', clean[2] ?? ''];
+}
 
 const ITEMS_PER_PAGE = 24;
 
@@ -127,9 +136,10 @@ export default function SiteCatalogPage({
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [modalError, setModalError] = useState('');
-  const [previewImgError, setPreviewImgError] = useState(false);
+  const [brokenPreviewSlots, setBrokenPreviewSlots] = useState<Set<number>>(new Set());
   const [brokenThumbIds, setBrokenThumbIds] = useState<Set<string>>(new Set());
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const uploadTargetSlotRef = useRef<number | null>(null);
 
   // Delete confirmation
   const [deleteTarget, setDeleteTarget] = useState<SiteProductRow | null>(null);
@@ -167,8 +177,8 @@ export default function SiteCatalogPage({
   }, [search, categoryFilter, statusFilter]);
 
   useEffect(() => {
-    setPreviewImgError(false);
-  }, [form.image_url, modalOpen]);
+    setBrokenPreviewSlots(new Set());
+  }, [form.gallery_urls, modalOpen]);
 
   async function loadCatalog() {
     setLoading(true);
@@ -205,6 +215,7 @@ export default function SiteCatalogPage({
         all.push(
           ...(data as Array<Record<string, unknown>>).map(r => {
             const rawDesc = String(r.description ?? '');
+            const galleryUrls = resolveSiteProductImages(r.image_url, r.gallery_urls, rawDesc);
             return {
               id: String(r.id),
               slug: String(r.slug ?? ''),
@@ -216,7 +227,8 @@ export default function SiteCatalogPage({
               price: r.price !== null && r.price !== undefined ? Number(r.price) : null,
               specs: String(r.specs ?? ''),
               description: stripItemCodeTag(rawDesc),
-              image_url: String(r.image_url ?? ''),
+              image_url: galleryUrls[0] ?? '',
+              gallery_urls: galleryUrls,
               featured: Boolean(r.featured),
               active: r.active !== false,
               sort_order: Number(r.sort_order ?? 0),
@@ -307,7 +319,9 @@ export default function SiteCatalogPage({
       priceText: item.price !== null ? item.price.toFixed(2).replace('.', ',') : '',
       specs: item.specs,
       description: item.description,
-      image_url: item.image_url,
+      gallery_urls: toThreeImageSlots(
+        item.gallery_urls.length > 0 ? item.gallery_urls : item.image_url ? [item.image_url] : []
+      ),
       featured: item.featured,
       active: item.active,
       sort_order: String(item.sort_order ?? 0),
@@ -316,39 +330,101 @@ export default function SiteCatalogPage({
     setModalOpen(true);
   }
 
+  function triggerPhotoPicker(slotIndex: number | null) {
+    uploadTargetSlotRef.current = slotIndex;
+    photoInputRef.current?.click();
+  }
+
+  function updatePhotoSlot(slotIndex: number, value: string) {
+    setForm(prev => {
+      const next: [string, string, string] = [...prev.gallery_urls] as [string, string, string];
+      next[slotIndex] = value;
+      return { ...prev, gallery_urls: next };
+    });
+  }
+
+  function removePhotoSlot(slotIndex: number) {
+    setForm(prev => {
+      const remaining = prev.gallery_urls.filter((_, idx) => idx !== slotIndex && Boolean(prev.gallery_urls[idx].trim()));
+      return { ...prev, gallery_urls: toThreeImageSlots(remaining) };
+    });
+  }
+
+  function promotePhotoToCover(slotIndex: number) {
+    setForm(prev => {
+      const target = prev.gallery_urls[slotIndex]?.trim();
+      if (!target || slotIndex === 0) return prev;
+      const others = prev.gallery_urls.filter((_, idx) => idx !== slotIndex && Boolean(prev.gallery_urls[idx].trim()));
+      return { ...prev, gallery_urls: toThreeImageSlots([target, ...others]) };
+    });
+  }
+
+  async function uploadSingleSiteImage(file: File, safeSlug: string, suffix: string): Promise<string> {
+    const processed = await processImageForSlot(file, {
+      preset: 'product',
+      mode: 'auto',
+      baseFileName: safeSlug,
+    });
+    const path = `site-catalog/${safeSlug}-${Date.now()}-${suffix}.${processed.ext}`;
+
+    const primary = await supabase.storage
+      .from('used-items-photos')
+      .upload(path, processed.file, { upsert: true, contentType: processed.file.type });
+
+    if (!primary.error && primary.data) {
+      return supabase.storage.from('used-items-photos').getPublicUrl(primary.data.path).data.publicUrl;
+    }
+
+    const fallback = await supabase.storage
+      .from('product-photos')
+      .upload(path, processed.file, { upsert: true, contentType: processed.file.type });
+    if (fallback.error || !fallback.data) {
+      throw new Error(fallback.error?.message || primary.error?.message || 'Erro no upload da foto.');
+    }
+    return supabase.storage.from('product-photos').getPublicUrl(fallback.data.path).data.publicUrl;
+  }
+
   async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const selectedFiles = Array.from(e.target.files ?? []);
+    if (selectedFiles.length === 0) return;
+
+    const targetSlot = uploadTargetSlotRef.current;
+    uploadTargetSlotRef.current = null;
+
     setUploadingPhoto(true);
     setModalError('');
 
     try {
       const safeSlug = slugifySiteProduct(form.title || 'produto');
-      const processed = await processImageForSlot(file, {
-        preset: 'product',
-        mode: 'auto',
-        baseFileName: safeSlug,
-      });
-      const path = `site-catalog/${safeSlug}-${Date.now()}.${processed.ext}`;
 
-      let publicUrl = '';
-      const primary = await supabase.storage
-        .from('used-items-photos')
-        .upload(path, processed.file, { upsert: true, contentType: processed.file.type });
-
-      if (!primary.error && primary.data) {
-        publicUrl = supabase.storage.from('used-items-photos').getPublicUrl(primary.data.path).data.publicUrl;
+      if (targetSlot !== null && targetSlot >= 0 && targetSlot < MAX_SITE_PRODUCT_IMAGES) {
+        const publicUrl = await uploadSingleSiteImage(selectedFiles[0], safeSlug, `slot${targetSlot + 1}`);
+        setForm(prev => {
+          const next: [string, string, string] = [...prev.gallery_urls] as [string, string, string];
+          next[targetSlot] = publicUrl;
+          return { ...prev, gallery_urls: next };
+        });
       } else {
-        const fallback = await supabase.storage
-          .from('product-photos')
-          .upload(path, processed.file, { upsert: true, contentType: processed.file.type });
-        if (fallback.error || !fallback.data) {
-          throw new Error(fallback.error?.message || primary.error?.message || 'Erro no upload da foto.');
+        const currentFilled = normalizeSiteProductImages(form.gallery_urls, MAX_SITE_PRODUCT_IMAGES);
+        const availableSlots = MAX_SITE_PRODUCT_IMAGES - currentFilled.length;
+        if (availableSlots <= 0) {
+          setModalError(`Limite máximo de ${MAX_SITE_PRODUCT_IMAGES} fotos por item atingido. Remova uma foto para adicionar outra.`);
+          return;
         }
-        publicUrl = supabase.storage.from('product-photos').getPublicUrl(fallback.data.path).data.publicUrl;
+        const filesToUpload = selectedFiles.slice(0, availableSlots);
+        const uploadedUrls: string[] = [];
+        for (let i = 0; i < filesToUpload.length; i++) {
+          const url = await uploadSingleSiteImage(filesToUpload[i], safeSlug, `p${i + 1}`);
+          uploadedUrls.push(url);
+        }
+        setForm(prev => ({
+          ...prev,
+          gallery_urls: toThreeImageSlots([...prev.gallery_urls, ...uploadedUrls]),
+        }));
+        if (selectedFiles.length > availableSlots) {
+          setModalError(`Apenas ${availableSlots} foto(s) foram enviadas para respeitar o limite de ${MAX_SITE_PRODUCT_IMAGES} fotos por item.`);
+        }
       }
-
-      setForm(prev => ({ ...prev, image_url: publicUrl }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setModalError(`Erro ao enviar imagem: ${msg}`);
@@ -378,6 +454,9 @@ export default function SiteCatalogPage({
 
     const normalizedCode = normalizeItemCode(form.item_code);
     const cleanDescription = stripItemCodeTag(form.description);
+    const normalizedGallery = normalizeSiteProductImages(form.gallery_urls, MAX_SITE_PRODUCT_IMAGES);
+    const primaryImage = normalizedGallery[0] ?? '';
+    const extraGallery = normalizedGallery.slice(1);
 
     const basePayload = {
       title,
@@ -388,38 +467,58 @@ export default function SiteCatalogPage({
       price: parsedPrice,
       specs: form.specs.trim() || suggestSiteSpecs(title, cleanDescription),
       description: cleanDescription,
-      image_url: form.image_url.trim(),
+      image_url: primaryImage,
       featured: form.featured,
       active: form.active,
       sort_order: Math.max(0, parseInt(form.sort_order, 10) || 0),
       updated_at: new Date().toISOString(),
     };
 
-    const payloadWithCode = {
-      ...basePayload,
-      item_code: normalizedCode,
-    };
+    let includeItemCodeCol = !missingItemCodeCol;
+    let includeGalleryCol = true;
+    let lastError: { message: string; code?: string } | null = null;
 
-    let res = form.id
-      ? await supabase.from('site_products').update(payloadWithCode).eq('id', form.id)
-      : await supabase.from('site_products').insert(payloadWithCode);
-
-    // Schema-safe fallback: if column item_code hasn't been added via SQL yet,
-    // persist the code inside description tag [Cód: ...] so nothing is lost.
-    if (res.error && isMissingItemCodeColumnError(res.error)) {
-      setMissingItemCodeCol(true);
-      const fallbackPayload = {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const payload: Record<string, unknown> = {
         ...basePayload,
-        description: embedItemCodeInDescription(cleanDescription, normalizedCode),
+        description: embedProductMetadataInDescription(cleanDescription, {
+          itemCode: includeItemCodeCol ? '' : normalizedCode,
+          extraGalleryUrls: includeGalleryCol ? [] : extraGallery,
+        }),
       };
-      res = form.id
-        ? await supabase.from('site_products').update(fallbackPayload).eq('id', form.id)
-        : await supabase.from('site_products').insert(fallbackPayload);
+      if (includeItemCodeCol) {
+        payload.item_code = normalizedCode;
+      }
+      if (includeGalleryCol) {
+        payload.gallery_urls = normalizedGallery;
+      }
+
+      const res = form.id
+        ? await supabase.from('site_products').update(payload).eq('id', form.id)
+        : await supabase.from('site_products').insert(payload);
+
+      if (!res.error) {
+        lastError = null;
+        break;
+      }
+
+      lastError = res.error;
+      let retried = false;
+      if (includeItemCodeCol && isMissingItemCodeColumnError(res.error)) {
+        includeItemCodeCol = false;
+        setMissingItemCodeCol(true);
+        retried = true;
+      }
+      if (includeGalleryCol && isMissingGalleryUrlsColumnError(res.error)) {
+        includeGalleryCol = false;
+        retried = true;
+      }
+      if (!retried) break;
     }
 
     setSaving(false);
-    if (res.error) {
-      setModalError(`Erro ao salvar item: ${res.error.message}`);
+    if (lastError) {
+      setModalError(`Erro ao salvar item: ${lastError.message}`);
       return;
     }
 
@@ -872,6 +971,15 @@ export default function SiteCatalogPage({
                             <span className={`font-semibold tabular-nums ${item.price ? 'text-emerald-700' : 'text-slate-500'}`}>
                               {formatSitePrice(item.price)}
                             </span>
+                            {item.gallery_urls.length > 1 && (
+                              <>
+                                <span>·</span>
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
+                                  <ImageIcon size={11} />
+                                  {item.gallery_urls.length} fotos
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
 
@@ -1100,55 +1208,122 @@ export default function SiteCatalogPage({
                 />
               </div>
 
-              {/* Photo upload + URL */}
+              {/* Photo gallery upload + URLs (up to 3 photos) */}
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-600 uppercase">Foto do Produto</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-slate-600 uppercase">
+                      Fotos do Produto ({form.gallery_urls.filter(u => u.trim()).length}/{MAX_SITE_PRODUCT_IMAGES})
+                    </span>
+                    <p className="text-[11px] text-slate-400">
+                      Envie até {MAX_SITE_PRODUCT_IMAGES} fotos por item. A Foto 1 é a capa exibida nos cards do site.
+                    </p>
+                  </div>
                   <div>
                     <input
                       ref={photoInputRef}
                       type="file"
                       accept="image/*"
+                      multiple
                       onChange={handlePhotoUpload}
                       className="hidden"
                     />
                     <button
                       type="button"
-                      disabled={uploadingPhoto}
-                      onClick={() => photoInputRef.current?.click()}
+                      disabled={
+                        uploadingPhoto ||
+                        form.gallery_urls.filter(u => u.trim()).length >= MAX_SITE_PRODUCT_IMAGES
+                      }
+                      onClick={() => triggerPhotoPicker(null)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 disabled:opacity-50"
                     >
-                      {uploadingPhoto ? <Loader2 size={13} className="animate-spin text-amber-500" /> : <Upload size={13} />}
-                      {uploadingPhoto ? 'Enviando...' : 'Subir nova foto'}
+                      {uploadingPhoto ? (
+                        <Loader2 size={13} className="animate-spin text-amber-500" />
+                      ) : (
+                        <Upload size={13} />
+                      )}
+                      {uploadingPhoto ? 'Enviando...' : 'Subir foto(s)'}
                     </button>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  <div className="w-16 h-16 rounded-lg bg-white border border-slate-200 p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
-                    {form.image_url && !previewImgError ? (
-                      <img
-                        src={resolveSiteMediaUrl(form.image_url)}
-                        alt="Prévia do produto"
-                        className="max-w-full max-h-full object-contain"
-                        onError={() => setPreviewImgError(true)}
-                      />
-                    ) : (
-                      <ImageIcon size={20} className="text-slate-300" />
-                    )}
-                  </div>
-                  <div className="flex-1">
-                    <input
-                      type="text"
-                      value={form.image_url}
-                      onChange={e => setForm(prev => ({ ...prev, image_url: e.target.value }))}
-                      placeholder="https://... ou /media/products/..."
-                      className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-amber-400"
-                    />
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      Suba uma imagem acima ou informe a URL pública da foto.
-                    </p>
-                  </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {form.gallery_urls.map((url, idx) => {
+                    const hasUrl = Boolean(url.trim());
+                    const isBroken = brokenPreviewSlots.has(idx);
+                    return (
+                      <div
+                        key={idx}
+                        className="bg-white border border-slate-200 rounded-xl p-2.5 flex flex-col gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-semibold text-slate-600">
+                            {idx === 0 ? 'Foto 1 (Capa)' : `Foto ${idx + 1}`}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {idx > 0 && hasUrl && (
+                              <button
+                                type="button"
+                                onClick={() => promotePhotoToCover(idx)}
+                                title="Definir esta foto como capa"
+                                className="text-[10px] font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded"
+                              >
+                                Capa
+                              </button>
+                            )}
+                            {hasUrl && (
+                              <button
+                                type="button"
+                                onClick={() => removePhotoSlot(idx)}
+                                title="Remover foto"
+                                className="p-0.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"
+                              >
+                                <X size={13} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={uploadingPhoto}
+                          onClick={() => triggerPhotoPicker(idx)}
+                          title={hasUrl ? 'Clique para trocar esta foto' : 'Clique para enviar uma foto'}
+                          className="w-full aspect-square rounded-lg bg-slate-50 border border-dashed border-slate-200 hover:border-amber-400 p-2 flex flex-col items-center justify-center overflow-hidden transition-colors"
+                        >
+                          {hasUrl && !isBroken ? (
+                            <img
+                              src={resolveSiteMediaUrl(url)}
+                              alt={`Foto ${idx + 1} do produto`}
+                              className="max-w-full max-h-full object-contain"
+                              onError={() => {
+                                setBrokenPreviewSlots(prev => {
+                                  const next = new Set(prev);
+                                  next.add(idx);
+                                  return next;
+                                });
+                              }}
+                            />
+                          ) : (
+                            <div className="flex flex-col items-center gap-1 text-slate-400">
+                              <Upload size={18} />
+                              <span className="text-[11px] font-medium">
+                                {hasUrl ? 'Trocar foto' : 'Adicionar'}
+                              </span>
+                            </div>
+                          )}
+                        </button>
+
+                        <input
+                          type="text"
+                          value={url}
+                          onChange={e => updatePhotoSlot(idx, e.target.value)}
+                          placeholder="https://... ou /media/..."
+                          className="w-full border border-slate-200 rounded-lg px-2 py-1.5 text-[11px] bg-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 

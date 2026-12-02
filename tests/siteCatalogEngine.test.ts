@@ -6,12 +6,17 @@ import {
   suggestSiteSpecs,
   isMissingSiteProductsTableError,
   isMissingItemCodeColumnError,
+  isMissingGalleryUrlsColumnError,
   normalizeItemCode,
+  normalizeSiteProductImages,
   extractItemCodeTag,
+  extractGalleryUrlsTag,
   stripItemCodeTag,
   resolveSiteMediaUrl,
   resolveSiteProductItemCode,
+  resolveSiteProductImages,
   embedItemCodeInDescription,
+  embedProductMetadataInDescription,
   filterSiteProducts,
   buildSiteCatalogCsv,
   SiteProductRow,
@@ -95,6 +100,7 @@ test('filterSiteProducts and buildSiteCatalogCsv work cleanly with item_code', (
       specs: '50 L/h · 2 vias',
       description: 'Compacta em inox.',
       image_url: '/media/products/small.jpg',
+      gallery_urls: ['/media/products/small.jpg', '/media/products/small-2.jpg'],
       featured: true,
       active: true,
       sort_order: 1,
@@ -111,6 +117,7 @@ test('filterSiteProducts and buildSiteCatalogCsv work cleanly with item_code', (
       specs: '2 vias',
       description: 'Acabamento em inox 304.',
       image_url: '/media/products/torre-naja.png',
+      gallery_urls: ['/media/products/torre-naja.png'],
       featured: false,
       active: false,
       sort_order: 2,
@@ -146,6 +153,46 @@ test('resolveSiteMediaUrl prefixes relative /media paths with public site origin
     'https://jqiktictlttegtyshwsr.supabase.co/storage/v1/object/public/used-items-photos/a.png'
   );
   assert.equal(resolveSiteMediaUrl(''), '');
+});
+
+test('gallery_urls helpers cap at 3 photos, deduplicate, and round-trip fallback metadata cleanly', () => {
+  const capped = normalizeSiteProductImages([
+    'https://cdn.example/1.jpg',
+    'https://cdn.example/2.jpg',
+    'https://cdn.example/2.jpg',
+    'https://cdn.example/3.jpg',
+    'https://cdn.example/4.jpg',
+  ]);
+  assert.deepEqual(capped, [
+    'https://cdn.example/1.jpg',
+    'https://cdn.example/2.jpg',
+    'https://cdn.example/3.jpg',
+  ]);
+
+  const embedded = embedProductMetadataInDescription('Chopeira inox 60L/h.', {
+    itemCode: 'HUG-60',
+    extraGalleryUrls: ['https://cdn.example/2.jpg', 'https://cdn.example/3.jpg'],
+  });
+  assert.ok(embedded.includes('[Cód: HUG-60]'));
+  assert.ok(embedded.includes('[Fotos: https://cdn.example/2.jpg | https://cdn.example/3.jpg]'));
+  assert.equal(stripItemCodeTag(embedded), 'Chopeira inox 60L/h.');
+  assert.deepEqual(extractGalleryUrlsTag(embedded), [
+    'https://cdn.example/2.jpg',
+    'https://cdn.example/3.jpg',
+  ]);
+  assert.deepEqual(resolveSiteProductImages('https://cdn.example/1.jpg', null, embedded), [
+    'https://cdn.example/1.jpg',
+    'https://cdn.example/2.jpg',
+    'https://cdn.example/3.jpg',
+  ]);
+
+  assert.equal(
+    isMissingGalleryUrlsColumnError({
+      message: "Could not find the 'gallery_urls' column of 'site_products' in the schema cache",
+      code: 'PGRST204',
+    }),
+    true
+  );
 });
 
 console.log(`\nAll ${passed} siteCatalogEngine tests passed!`);

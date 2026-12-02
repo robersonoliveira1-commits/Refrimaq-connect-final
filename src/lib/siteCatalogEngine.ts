@@ -6,6 +6,8 @@ export type SiteCategoryId =
   | 'gela-canecas'
   | 'acessorios';
 
+export const MAX_SITE_PRODUCT_IMAGES = 3;
+
 export interface SiteProductRow {
   id: string;
   slug: string;
@@ -18,6 +20,7 @@ export interface SiteProductRow {
   specs: string;
   description: string;
   image_url: string;
+  gallery_urls: string[];
   featured: boolean;
   active: boolean;
   sort_order: number;
@@ -47,6 +50,10 @@ CREATE INDEX IF NOT EXISTS idx_site_products_item_code
   ON public.site_products (item_code)
   WHERE item_code <> '';`;
 
+export const SITE_PRODUCTS_ADD_GALLERY_SQL = `-- Execute uma vez no SQL Editor do Supabase para criar a coluna oficial gallery_urls (até 3 fotos por item)
+ALTER TABLE public.site_products
+  ADD COLUMN IF NOT EXISTS gallery_urls text[] NOT NULL DEFAULT '{}';`;
+
 export const SITE_PRODUCTS_SETUP_SQL = `-- Execute uma vez no SQL Editor do Supabase da Refrimaq
 CREATE TABLE IF NOT EXISTS public.site_products (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -60,6 +67,7 @@ CREATE TABLE IF NOT EXISTS public.site_products (
   specs text NOT NULL DEFAULT '',
   description text NOT NULL DEFAULT '',
   image_url text NOT NULL DEFAULT '',
+  gallery_urls text[] NOT NULL DEFAULT '{}',
   featured boolean NOT NULL DEFAULT false,
   active boolean NOT NULL DEFAULT true,
   sort_order integer NOT NULL DEFAULT 0,
@@ -190,6 +198,7 @@ export function suggestSiteSpecs(title: string, description = ''): string {
 }
 
 const ITEM_CODE_TAG_RE = /\s*\[C[oó]d:\s*([^\]]+)\]\s*/gi;
+const GALLERY_TAG_RE = /\s*\[Fotos:\s*([^\]]+)\]\s*/gi;
 
 export function normalizeItemCode(raw: string | null | undefined): string {
   return (raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -201,8 +210,74 @@ export function extractItemCodeTag(description: string | null | undefined): stri
   return match ? normalizeItemCode(match[1]) : '';
 }
 
+export function extractGalleryUrlsTag(description: string | null | undefined): string[] {
+  const src = description ?? '';
+  const match = src.match(/\[Fotos:\s*([^\]]+)\]/i);
+  if (!match) return [];
+  return match[1]
+    .split('|')
+    .map(u => u.trim())
+    .filter(Boolean);
+}
+
 export function stripItemCodeTag(description: string | null | undefined): string {
-  return (description ?? '').replace(ITEM_CODE_TAG_RE, ' ').replace(/\s+\n/g, '\n').trim();
+  return (description ?? '')
+    .replace(ITEM_CODE_TAG_RE, ' ')
+    .replace(GALLERY_TAG_RE, ' ')
+    .replace(/\s+\n/g, '\n')
+    .trim();
+}
+
+export function normalizeSiteProductImages(
+  urls: Array<string | null | undefined>,
+  maxImages = MAX_SITE_PRODUCT_IMAGES
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of urls) {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= maxImages) break;
+  }
+  return out;
+}
+
+export function resolveSiteProductImages(
+  rawImageUrl: unknown,
+  rawGalleryUrls: unknown,
+  rawDescription: unknown
+): string[] {
+  const candidates: string[] = [];
+  if (rawImageUrl !== null && rawImageUrl !== undefined) {
+    candidates.push(String(rawImageUrl));
+  }
+  if (Array.isArray(rawGalleryUrls)) {
+    for (const item of rawGalleryUrls) {
+      if (item !== null && item !== undefined) candidates.push(String(item));
+    }
+  } else if (typeof rawGalleryUrls === 'string' && rawGalleryUrls.trim()) {
+    const trimmed = rawGalleryUrls.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item !== null && item !== undefined) candidates.push(String(item));
+          }
+        }
+      } catch {
+        // ignore malformed json
+      }
+    } else {
+      candidates.push(...trimmed.split('|'));
+    }
+  }
+  if (rawDescription !== null && rawDescription !== undefined) {
+    candidates.push(...extractGalleryUrlsTag(String(rawDescription)));
+  }
+  return normalizeSiteProductImages(candidates, MAX_SITE_PRODUCT_IMAGES);
 }
 
 export function resolveSiteProductItemCode(rawItemCode: unknown, description: unknown): string {
@@ -222,6 +297,20 @@ export function embedItemCodeInDescription(description: string, itemCode: string
   return cleanDesc ? `${cleanDesc}\n[Cód: ${code}]` : `[Cód: ${code}]`;
 }
 
+export function embedProductMetadataInDescription(
+  description: string,
+  options: { itemCode?: string; extraGalleryUrls?: string[] }
+): string {
+  const parts: string[] = [];
+  const cleanDesc = stripItemCodeTag(description);
+  if (cleanDesc) parts.push(cleanDesc);
+  const code = normalizeItemCode(options.itemCode);
+  if (code) parts.push(`[Cód: ${code}]`);
+  const extras = normalizeSiteProductImages(options.extraGalleryUrls ?? [], MAX_SITE_PRODUCT_IMAGES - 1);
+  if (extras.length > 0) parts.push(`[Fotos: ${extras.join(' | ')}]`);
+  return parts.join('\n');
+}
+
 export function isMissingItemCodeColumnError(
   error: { message?: string | null; code?: string | null } | null | undefined
 ): boolean {
@@ -229,6 +318,21 @@ export function isMissingItemCodeColumnError(
   const msg = (error.message ?? '').toLowerCase();
   return (
     msg.includes('item_code') &&
+    (error.code === '42703' ||
+      error.code === 'PGRST204' ||
+      msg.includes('does not exist') ||
+      msg.includes('schema cache') ||
+      msg.includes('could not find'))
+  );
+}
+
+export function isMissingGalleryUrlsColumnError(
+  error: { message?: string | null; code?: string | null } | null | undefined
+): boolean {
+  if (!error) return false;
+  const msg = (error.message ?? '').toLowerCase();
+  return (
+    msg.includes('gallery_urls') &&
     (error.code === '42703' ||
       error.code === 'PGRST204' ||
       msg.includes('does not exist') ||

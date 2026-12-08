@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase';
+import { compressImageFile } from '../utils/imageCompressor';
 
 export interface PartProduct {
   id: string;
@@ -90,12 +91,13 @@ export async function fetchActiveProducts(): Promise<PartProduct[]> {
 }
 
 export async function uploadPartPhoto(file: File): Promise<string> {
-  const ext = file.name.split('.').pop() || 'jpg';
+  const compressedFile = await compressImageFile(file, 1200, 1200, 0.75);
+  const ext = compressedFile.name.split('.').pop() || 'jpg';
   const path = `parts_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
 
   const primary = await supabase.storage
     .from('used-items-photos')
-    .upload(path, file, { upsert: true });
+    .upload(path, compressedFile, { upsert: true, contentType: compressedFile.type || 'image/jpeg' });
   if (!primary.error && primary.data) {
     return supabase.storage.from('used-items-photos').getPublicUrl(primary.data.path).data
       .publicUrl;
@@ -103,7 +105,7 @@ export async function uploadPartPhoto(file: File): Promise<string> {
 
   const fallback = await supabase.storage
     .from('product-photos')
-    .upload(path, file, { upsert: true });
+    .upload(path, compressedFile, { upsert: true, contentType: compressedFile.type || 'image/jpeg' });
   if (fallback.error || !fallback.data) {
     throw fallback.error || new Error('Falha no upload');
   }

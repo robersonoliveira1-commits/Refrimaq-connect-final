@@ -23,6 +23,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { removeStorageFilesIfUnused } from '../lib/storageCleanup';
 import { SITE_CATEGORIES, resolveSiteMediaUrl, slugifySiteProduct } from '../lib/siteCatalogEngine';
 import {
   AUTO_COVER_MAX_RATIO_DIFF,
@@ -335,6 +336,19 @@ export default function SiteBannersTab({ onLiveCountChange }: SiteBannersTabProp
       return;
     }
 
+    if (form.id) {
+      const prevBanner = banners.find((b) => b.id === form.id);
+      if (prevBanner) {
+        const nextSet = new Set([payload.desktop_image_url, payload.mobile_image_url].filter(Boolean));
+        const removedUrls = [prevBanner.desktop_image_url, prevBanner.mobile_image_url].filter(
+          (u) => Boolean(u) && !nextSet.has(u)
+        );
+        if (removedUrls.length > 0) {
+          await removeStorageFilesIfUnused(removedUrls);
+        }
+      }
+    }
+
     setModalOpen(false);
     await loadBanners();
   }
@@ -368,6 +382,7 @@ export default function SiteBannersTab({ onLiveCountChange }: SiteBannersTabProp
       setDeleteTarget(null);
       return;
     }
+    await removeStorageFilesIfUnused([deleteTarget.desktop_image_url, deleteTarget.mobile_image_url]);
     const nextRows = banners.filter(b => b.id !== deleteTarget.id);
     setBanners(nextRows);
     onLiveCountChange?.(

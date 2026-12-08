@@ -13,6 +13,7 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { supabase } from '../lib/supabase';
+import { compressImageFile } from '../utils/imageCompressor';
 import { useAuth } from '../lib/auth';
 import { Customer } from '../lib/types';
 import { enqueue, flushQueue, isOnline, attachOnlineListener, getQueueLength } from '../lib/offlineQueue';
@@ -412,9 +413,12 @@ export default function TechnicianView() {
 
     if (file) {
       if (isOnline()) {
-        const ext = file.name.split('.').pop() || 'jpg';
+        const compressedFile = await compressImageFile(file, 1200, 1200, 0.75);
+        const ext = compressedFile.name.split('.').pop() || 'jpg';
         const path = `${stop.customer.id}/${Date.now()}.${ext}`;
-        const { error: upErr } = await supabase.storage.from('comprovantes').upload(path, file);
+        const { error: upErr } = await supabase.storage.from('comprovantes').upload(path, compressedFile, {
+          contentType: compressedFile.type || 'image/jpeg',
+        });
         if (!upErr) {
           const { data: urlData } = supabase.storage.from('comprovantes').getPublicUrl(path);
           comprovanteUrl = urlData.publicUrl;

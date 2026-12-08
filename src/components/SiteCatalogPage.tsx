@@ -42,6 +42,7 @@ import {
   suggestSiteSpecs,
 } from '../lib/siteCatalogEngine';
 import { SITE_CATALOG_SEED } from '../data/siteCatalogSeed';
+import { removeStorageFilesIfUnused } from '../lib/storageCleanup';
 import { getLocalTodayFileStamp } from '../lib/customersEngine';
 import {
   deleteSiteProduct,
@@ -371,6 +372,19 @@ export default function SiteCatalogPage({
       return;
     }
 
+    // Remove replaced/removed product images from Storage ONLY after DB save succeeds
+    if (form.id) {
+      const prevItem = items.find((p) => p.id === form.id);
+      if (prevItem) {
+        const prevUrls = Array.from(new Set([...(prevItem.gallery_urls ?? []), prevItem.image_url].filter(Boolean)));
+        const nextUrlSet = new Set(normalizedGallery);
+        const removedUrls = prevUrls.filter((u) => !nextUrlSet.has(u));
+        if (removedUrls.length > 0) {
+          await removeStorageFilesIfUnused(removedUrls);
+        }
+      }
+    }
+
     setModalOpen(false);
     loadCatalog();
   }
@@ -408,6 +422,7 @@ export default function SiteCatalogPage({
       setDeleteTarget(null);
       return;
     }
+    await removeStorageFilesIfUnused([...(deleteTarget.gallery_urls ?? []), deleteTarget.image_url]);
     setItems(prev => prev.filter(p => p.id !== deleteTarget.id));
     setDeleteTarget(null);
   }

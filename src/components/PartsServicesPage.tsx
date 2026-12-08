@@ -7,6 +7,7 @@ import {
   DollarSign, Calendar,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { removeStorageFileIfUnused } from '../lib/storageCleanup';
 import { useAuth } from '../lib/auth';
 import { logFinancialAudit } from '../lib/osStockSync';
 import { toLocalDateKey, formatLocalDateBR } from '../lib/financeEngine';
@@ -393,6 +394,18 @@ function PecasTab({
         setFormError(`Erro ao salvar peça: ${res.error.message}`);
         setSaving(false);
         return;
+      }
+
+      const prevProd = products.find((p) => p.id === editItem.id);
+      if (prevProd) {
+        const prevPhoto =
+          (prevProd.photo_url && prevProd.photo_url.trim()) ||
+          (typeof prevProd.description === 'string' && prevProd.description.trim().startsWith('http')
+            ? prevProd.description.trim()
+            : '');
+        if (prevPhoto && prevPhoto !== (photoValue ?? '').trim()) {
+          await removeStorageFileIfUnused(prevPhoto);
+        }
       }
 
       if (stockChanged) {

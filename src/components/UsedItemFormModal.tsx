@@ -2,6 +2,7 @@ import { useState, useRef } from 'react';
 import { X, Upload, Trash2, Loader2, Image as ImageIcon } from 'lucide-react';
 import imageCompression from 'browser-image-compression';
 import { supabase } from '../lib/supabase';
+import { removeStorageFilesIfUnused } from '../lib/storageCleanup';
 import { UsedItem } from '../lib/types';
 
 interface Props {
@@ -79,6 +80,11 @@ export default function UsedItemFormModal({ item, onClose, onSaved }: Props) {
       if (item?.id) {
         const { error } = await supabase.from('used_items').update(payload).eq('id', item.id);
         if (error) throw error;
+        const previousPhotos = item.photos || [];
+        const removedPhotos = previousPhotos.filter((u) => !finalPhotos.includes(u));
+        if (removedPhotos.length > 0) {
+          await removeStorageFilesIfUnused(removedPhotos);
+        }
       } else {
         const { error } = await supabase.from('used_items').insert(payload);
         if (error) throw error;

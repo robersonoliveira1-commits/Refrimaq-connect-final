@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { resolveStorageSignedUrl } from '../lib/storageSignedUrl';
+import { removeStorageFileIfUnused } from '../lib/storageCleanup';
 import { useAuth } from '../lib/auth';
 import { formatDateTime } from '../lib/types';
 import { fetchCompanyConfig, CompanyConfig, EMPTY_CONFIG } from '../lib/companyConfig';
@@ -894,10 +895,12 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
   }
 
   async function deleteAttachment(att: Attachment) {
-    
     setDeletingPhoto(att.id);
-    await supabase.from('service_order_attachments').delete().eq('id', att.id);
-    setAttachments(a => a.filter(x => x.id !== att.id));
+    const { error } = await supabase.from('service_order_attachments').delete().eq('id', att.id);
+    if (!error) {
+      await removeStorageFileIfUnused(att.photo_url);
+      setAttachments(a => a.filter(x => x.id !== att.id));
+    }
     setDeletingPhoto(null);
   }
 

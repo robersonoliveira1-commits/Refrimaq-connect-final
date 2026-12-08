@@ -3,7 +3,7 @@ import {
   ArrowLeft, Phone, Mail, MapPin, FileText, Package, MessageSquare,
   Plus, Edit2, Trash2, Calendar, CheckCircle, PhoneCall, MessageCircle,
   AtSign, Navigation, MoreHorizontal, Shield, Wrench, ShoppingCart,
-  ExternalLink, QrCode, Copy, Check, Tag, RotateCcw
+  ExternalLink, QrCode, Copy, Check, Tag, RotateCcw, Eye, EyeOff
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { resolveStorageSignedUrl } from '../lib/storageSignedUrl';
@@ -21,6 +21,7 @@ import {
   computeLatestContactAt,
   matchesEquipmentOrder,
   getLocalTodayFileStamp,
+  maskDocument,
 } from '../lib/customersEngine';
 import Header from './Header';
 
@@ -150,6 +151,7 @@ export default function CustomerProfile({
   const [selectedEquipId, setSelectedEquipId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [actionError, setActionError] = useState('');
+  const [showFullDocument, setShowFullDocument] = useState(false);
 
   // Tabs & subfilters
   const [activeTab, setActiveTab] = useState<'contacts' | 'products' | 'equipments' | 'schedules'>('contacts');
@@ -617,7 +619,15 @@ export default function CustomerProfile({
                 {customer.document && (
                   <span className="flex items-center gap-2 text-sm text-slate-600 font-mono">
                     <FileText size={14} className="text-slate-400 shrink-0" />
-                    {customer.document}
+                    {showFullDocument ? customer.document : maskDocument(customer.document)}
+                    <button
+                      type="button"
+                      onClick={() => setShowFullDocument(v => !v)}
+                      title={showFullDocument ? 'Ocultar CPF/CNPJ' : 'Revelar CPF/CNPJ'}
+                      className="text-slate-400 hover:text-amber-600 transition-colors p-0.5"
+                    >
+                      {showFullDocument ? <EyeOff size={13} /> : <Eye size={13} />}
+                    </button>
                   </span>
                 )}
               </div>

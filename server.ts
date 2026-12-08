@@ -1,17 +1,85 @@
 import "dotenv/config";
-import express from "express";
+import express, { type Request, type Response, type NextFunction } from "express";
 import path from "path";
-import { createServer as createViteServer } from "vite";
 import cors from "cors";
 import { createClient } from "@supabase/supabase-js";
 
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://refrimaqconnect.com.br",
+  "https://www.refrimaqconnect.com.br",
+  "https://refrimaq-connect-final.vercel.app",
+  "https://refrimaq.com.br",
+  "https://www.refrimaq.com.br",
+  "http://localhost:3000",
+  "http://localhost:5173",
+  "http://127.0.0.1:3000",
+  "http://127.0.0.1:5173",
+];
+
+function getAllowedOrigins(): Set<string> {
+  const fromEnv = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  return new Set([...DEFAULT_ALLOWED_ORIGINS, ...fromEnv]);
+}
+
+// Simple in-memory rate limiter for sensitive admin endpoints (/api/users/*)
+const USER_API_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const USER_API_RATE_LIMIT_MAX = 20;
+const userApiHits = new Map<string, { count: number; resetAt: number }>();
+
+function userApiRateLimiter(req: Request, res: Response, next: NextFunction) {
+  const ip = (req.headers["x-forwarded-for"]?.toString().split(",")[0] || req.socket.remoteAddress || "unknown").trim();
+  const now = Date.now();
+  const entry = userApiHits.get(ip);
+
+  if (!entry || now > entry.resetAt) {
+    userApiHits.set(ip, { count: 1, resetAt: now + USER_API_RATE_LIMIT_WINDOW_MS });
+    return next();
+  }
+
+  if (entry.count >= USER_API_RATE_LIMIT_MAX) {
+    return res.status(429).json({ error: "Muitas requisições em /api/users. Tente novamente em alguns minutos." });
+  }
+
+  entry.count += 1;
+  return next();
+}
+
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
+  const allowedOrigins = getAllowedOrigins();
 
-  app.use(cors());
-  app.use(express.json());
-  app.use((req, res, next) => { console.log(req.method, req.url); next(); });
+  app.disable("x-powered-by");
+
+  // Security headers (helmet-equivalent baseline)
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(self), geolocation=(self), microphone=()");
+    if (process.env.NODE_ENV === "production") {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    next();
+  });
+
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin || allowedOrigins.has(origin)) {
+          return callback(null, true);
+        }
+        return callback(new Error("Origin not allowed by CORS"));
+      },
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization"],
+    })
+  );
+  app.use(express.json({ limit: "1mb" }));
+  app.use("/api/users", userApiRateLimiter);
 
   // API routes
   app.post("/api/users/create", async (req, res) => {
@@ -19,12 +87,11 @@ async function startServer() {
       const authHeader = req.headers.authorization;
       if (!authHeader) return res.status(401).json({ error: "Not authenticated" });
 
-      console.log("ENV VAR VITE_SUPABASE_URL:", process.env.VITE_SUPABASE_URL);
       const supabaseUrl = process.env.VITE_SUPABASE_URL || "";
       const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
       const anonKey = process.env.VITE_SUPABASE_ANON_KEY || "";
 
-      // Verify caller is admin
+      // Verify caller is active admin
       const callerClient = createClient(supabaseUrl, anonKey, {
         global: { headers: { Authorization: authHeader } },
       });
@@ -37,12 +104,12 @@ async function startServer() {
 
       const { data: callerProfile } = await adminClient
         .from("user_profiles")
-        .select("role")
+        .select("role, active")
         .eq("id", caller.id)
         .maybeSingle();
 
-      if (callerProfile?.role !== "admin") {
-        return res.status(403).json({ error: "Admin access required" });
+      if (callerProfile?.role !== "admin" || callerProfile?.active !== true) {
+        return res.status(403).json({ error: "Active admin access required" });
       }
 
       const { email, password, full_name, phone, role, assigned_day_index } = req.body;
@@ -80,7 +147,6 @@ async function startServer() {
       const authHeader = req.headers.authorization;
       if (!authHeader) return res.status(401).json({ error: "Not authenticated" });
 
-      console.log("ENV VAR VITE_SUPABASE_URL:", process.env.VITE_SUPABASE_URL);
       const supabaseUrl = process.env.VITE_SUPABASE_URL || "";
       const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
       const anonKey = process.env.VITE_SUPABASE_ANON_KEY || "";
@@ -97,12 +163,12 @@ async function startServer() {
 
       const { data: callerProfile } = await adminClient
         .from("user_profiles")
-        .select("role")
+        .select("role, active")
         .eq("id", caller.id)
         .maybeSingle();
 
-      if (callerProfile?.role !== "admin") {
-        return res.status(403).json({ error: "Admin access required" });
+      if (callerProfile?.role !== "admin" || callerProfile?.active !== true) {
+        return res.status(403).json({ error: "Active admin access required" });
       }
 
       const { user_id, email, password, action } = req.body;
@@ -134,8 +200,9 @@ async function startServer() {
   });
 
 
-  // Vite middleware for development
+  // Vite middleware for development (lazy import so production does not require vite)
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",

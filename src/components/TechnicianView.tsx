@@ -266,11 +266,18 @@ export default function TechnicianView() {
   }, []);
 
   async function loadAllRoutes() {
-    const { data: allRoutes } = await supabase
+    let query = supabase
       .from('routes')
       .select('*, route_stops(*, customers(*))')
       .gte('day_index', 1)
       .lte('day_index', 5);
+
+    // Item 30: Comercial users only load their assigned route day when configured
+    if (profile?.role === 'comercial' && typeof profile.assigned_day_index === 'number' && profile.assigned_day_index >= 1 && profile.assigned_day_index <= 5) {
+      query = query.eq('day_index', profile.assigned_day_index);
+    }
+
+    const { data: allRoutes } = await query;
 
     const routeMap: Record<number, TechRoute | null> = {};
     for (let i = 1; i <= 5; i++) routeMap[i] = null;

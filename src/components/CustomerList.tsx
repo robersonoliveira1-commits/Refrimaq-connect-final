@@ -5,6 +5,7 @@ import {
   Upload, RotateCcw, ArrowUpDown, ShieldAlert, Loader2, ChevronLeft, Tag
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { useAuth } from '../lib/auth';
 import { Customer, ContactStatus, getContactStatus, getStatusLabel, daysSince } from '../lib/types';
 import {
   extractCustomerSegment,
@@ -13,6 +14,7 @@ import {
   getCustomerStatusRangeLabel,
   buildCustomersCsv,
   getLocalTodayFileStamp,
+  maskDocument,
   summarizeCustomerDependencies,
   CustomerDependencyCounts,
   CustomerDeletionAnalysis,
@@ -68,6 +70,8 @@ export default function CustomerList({
   onMenuClick,
   refresh,
 }: CustomerListProps) {
+  const { profile } = useAuth();
+  const isAdmin = profile?.role === 'admin';
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -215,6 +219,10 @@ export default function CustomerList({
         boletos: 0,
         routeStops: 0,
         equipments: 0,
+        contacts: 0,
+        contactSchedules: 0,
+        customerProducts: 0,
+        serviceRequests: 0,
       };
     }
 
@@ -223,12 +231,26 @@ export default function CustomerList({
       const osCustomerMap = new Map<string, string>();
 
       for (const chunk of chunks) {
-        const [osRes, salesRes, budgetsRes, routesRes, equipRes] = await Promise.all([
+        const [
+          osRes,
+          salesRes,
+          budgetsRes,
+          routesRes,
+          equipRes,
+          contactsRes,
+          schedulesRes,
+          custProductsRes,
+          requestsRes,
+        ] = await Promise.all([
           supabase.from('service_orders').select('id, customer_id').in('customer_id', chunk),
           supabase.from('sales').select('id, customer_id').in('customer_id', chunk),
           supabase.from('sales_budgets').select('id, customer_id').in('customer_id', chunk),
           supabase.from('route_stops').select('id, customer_id').in('customer_id', chunk),
           supabase.from('customer_equipments').select('id, customer_id').in('customer_id', chunk),
+          supabase.from('contacts').select('id, customer_id').in('customer_id', chunk),
+          supabase.from('contact_schedules').select('id, customer_id').in('customer_id', chunk),
+          supabase.from('customer_products').select('id, customer_id').in('customer_id', chunk),
+          supabase.from('service_requests').select('id, converted_customer_id').in('converted_customer_id', chunk),
         ]);
 
         if (osRes.data) {
@@ -257,6 +279,35 @@ export default function CustomerList({
         if (equipRes.data) {
           for (const row of equipRes.data as Array<{ customer_id: string }>) {
             if (countsByCustomer[row.customer_id]) countsByCustomer[row.customer_id].equipments++;
+          }
+        }
+        if (contactsRes.data) {
+          for (const row of contactsRes.data as Array<{ customer_id: string }>) {
+            if (countsByCustomer[row.customer_id]) {
+              countsByCustomer[row.customer_id].contacts = (countsByCustomer[row.customer_id].contacts ?? 0) + 1;
+            }
+          }
+        }
+        if (schedulesRes.data) {
+          for (const row of schedulesRes.data as Array<{ customer_id: string }>) {
+            if (countsByCustomer[row.customer_id]) {
+              countsByCustomer[row.customer_id].contactSchedules = (countsByCustomer[row.customer_id].contactSchedules ?? 0) + 1;
+            }
+          }
+        }
+        if (custProductsRes.data) {
+          for (const row of custProductsRes.data as Array<{ customer_id: string }>) {
+            if (countsByCustomer[row.customer_id]) {
+              countsByCustomer[row.customer_id].customerProducts = (countsByCustomer[row.customer_id].customerProducts ?? 0) + 1;
+            }
+          }
+        }
+        if (requestsRes.data) {
+          for (const row of requestsRes.data as Array<{ converted_customer_id: string | null }>) {
+            if (row.converted_customer_id && countsByCustomer[row.converted_customer_id]) {
+              countsByCustomer[row.converted_customer_id].serviceRequests =
+                (countsByCustomer[row.converted_customer_id].serviceRequests ?? 0) + 1;
+            }
           }
         }
       }
@@ -371,14 +422,16 @@ export default function CustomerList({
                     <span className="hidden sm:inline">Importar</span>
                   </button>
                 )}
-                <button
-                  onClick={handleExportCurrent}
-                  title={hasActiveFilters ? 'Exportar clientes filtrados (CSV Excel PT-BR)' : 'Exportar todos os clientes (CSV Excel PT-BR)'}
-                  className="flex items-center gap-1.5 border border-slate-200 hover:bg-slate-50 text-slate-600 px-3 py-2 rounded-lg text-sm transition-colors"
-                >
-                  <Download size={15} />
-                  <span className="hidden md:inline">{hasActiveFilters ? `Exportar (${filtered.length})` : 'Exportar CSV'}</span>
-                </button>
+                {isAdmin && (
+                  <button
+                    onClick={handleExportCurrent}
+                    title={hasActiveFilters ? 'Exportar clientes filtrados (CSV Excel PT-BR)' : 'Exportar todos os clientes (CSV Excel PT-BR)'}
+                    className="flex items-center gap-1.5 border border-slate-200 hover:bg-slate-50 text-slate-600 px-3 py-2 rounded-lg text-sm transition-colors"
+                  >
+                    <Download size={15} />
+                    <span className="hidden md:inline">{hasActiveFilters ? `Exportar (${filtered.length})` : 'Exportar CSV'}</span>
+                  </button>
+                )}
                 <button
                   onClick={() => setSelectMode(true)}
                   title="Selecionar clientes em lote"
@@ -405,14 +458,16 @@ export default function CustomerList({
                   {allSelected ? <CheckSquare size={15} className="text-amber-500" /> : <Square size={15} />}
                   <span className="hidden sm:inline">{allSelected ? 'Desmarcar todos' : `Selecionar todos (${filtered.length})`}</span>
                 </button>
-                <button
-                  onClick={handleExportSelected}
-                  disabled={selected.size === 0}
-                  className="flex items-center gap-1.5 border border-slate-200 hover:bg-slate-50 text-slate-600 px-3 py-2 rounded-lg text-sm transition-colors disabled:opacity-40"
-                >
-                  <Download size={15} />
-                  Exportar {selected.size > 0 ? `(${selected.size})` : ''}
-                </button>
+                {isAdmin && (
+                  <button
+                    onClick={handleExportSelected}
+                    disabled={selected.size === 0}
+                    className="flex items-center gap-1.5 border border-slate-200 hover:bg-slate-50 text-slate-600 px-3 py-2 rounded-lg text-sm transition-colors disabled:opacity-40"
+                  >
+                    <Download size={15} />
+                    Exportar {selected.size > 0 ? `(${selected.size})` : ''}
+                  </button>
+                )}
                 <button
                   onClick={() => inspectAndOpenDeleteModal([...selected], 'multiple')}
                   disabled={selected.size === 0}
@@ -664,7 +719,7 @@ export default function CustomerList({
                           )}
                           {customer.document && (
                             <span className="text-xs text-slate-400 hidden lg:inline font-mono">
-                              {customer.document}
+                              {maskDocument(customer.document)}
                             </span>
                           )}
                         </div>

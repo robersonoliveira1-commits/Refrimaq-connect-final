@@ -276,7 +276,13 @@ export default function ImportModal({ onClose, onSuccess }: ImportModalProps) {
       const notesStr = r.notes.trim();
 
       const existingIdx = knownCustomers.findIndex(c =>
-        isSameCustomerImportMatch(c, { name: nameStr, document: documentStr, email: emailStr })
+        isSameCustomerImportMatch(c, {
+          name: nameStr,
+          document: documentStr,
+          email: emailStr,
+          phone: phoneStr,
+          whatsapp: whatsappStr,
+        })
       );
       const existing = existingIdx >= 0 ? knownCustomers[existingIdx] : undefined;
 

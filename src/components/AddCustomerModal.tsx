@@ -242,7 +242,10 @@ export default function AddCustomerModal({ customer, onClose, onSuccess }: AddCu
         .from('customers')
         .select('id, name, document, phone, whatsapp')
         .range(from, from + PAGE_SIZE - 1);
-      if (fetchErr || !data || data.length === 0) {
+      if (fetchErr) {
+        throw new Error(`Não foi possível verificar duplicidades de clientes: ${fetchErr.message}`);
+      }
+      if (!data || data.length === 0) {
         hasMore = false;
       } else {
         all.push(...(data as Customer[]));
@@ -262,9 +265,15 @@ export default function AddCustomerModal({ customer, onClose, onSuccess }: AddCu
     setError('');
 
     if (!ignoreDuplicates) {
-      const matches = await checkDuplicates();
-      if (matches.length > 0) {
-        setDuplicateMatches(matches);
+      try {
+        const matches = await checkDuplicates();
+        if (matches.length > 0) {
+          setDuplicateMatches(matches);
+          setSaving(false);
+          return;
+        }
+      } catch (dupErr) {
+        setError(dupErr instanceof Error ? dupErr.message : 'Falha ao validar duplicidades. Tente novamente.');
         setSaving(false);
         return;
       }

@@ -284,9 +284,16 @@ export default function PartsServicesPDVTab() {
   }
 
   function updateUnitPrice(idx: number, newPrice: number) {
+    const safePrice = Math.max(0, Number.isFinite(newPrice) ? newPrice : 0);
+    const isAdmin = profile?.role === 'admin';
+    if (safePrice === 0 && !isAdmin) {
+      setErrorBanner('Somente administradores podem zerar (R$ 0,00) o preço unitário de um item no PDV.');
+      return;
+    }
+    setErrorBanner(null);
     setCart(prev =>
       prev.map((item, i) =>
-        i === idx ? { ...item, unit_price: Math.max(0, Number.isFinite(newPrice) ? newPrice : 0) } : item
+        i === idx ? { ...item, unit_price: safePrice } : item
       )
     );
   }
@@ -330,6 +337,36 @@ export default function PartsServicesPDVTab() {
     if (pendingNeedsCustomer) {
       setErrorBanner('Vendas com status Pendente exigem um cliente cadastrado (não permitido para Cliente Avulso).');
       return;
+    }
+
+    // Item 10 (Decisão #2): Operador/Comercial até 10% de desconto; >10% ou zerar preço exige Admin
+    const isAdmin = profile?.role === 'admin';
+    const maxNonAdminDiscount = Number((subtotal * 0.1).toFixed(2));
+    if (!isAdmin && discount > maxNonAdminDiscount + 0.009) {
+      setErrorBanner(
+        `Desconto acima de 10% (${fmtCurrency(maxNonAdminDiscount)}) exige autorização de um Administrador.`
+      );
+      return;
+    }
+
+    const priceEdits: Array<{ id: string; name: string; catalog_price: number; sale_price: number }> = [];
+    for (const item of cart) {
+      const catalogPrice =
+        item.type === 'product'
+          ? Number(productById[item.id]?.unit_price ?? item.unit_price)
+          : Number(services.find(s => s.id === item.id)?.price ?? item.unit_price);
+      if (!isAdmin && item.unit_price === 0 && catalogPrice > 0) {
+        setErrorBanner(`Somente administradores podem zerar o preço do item "${item.name}".`);
+        return;
+      }
+      if (Math.abs(item.unit_price - catalogPrice) > 0.009) {
+        priceEdits.push({
+          id: item.id,
+          name: item.name,
+          catalog_price: catalogPrice,
+          sale_price: item.unit_price,
+        });
+      }
     }
 
     setSaving(true);
@@ -378,28 +415,69 @@ export default function PartsServicesPDVTab() {
       const discountNote = discount > 0 ? ` | Desconto: ${fmtCurrency(discount)}` : '';
       const itemsSummary = cart.map(c => `${c.quantity}x ${c.name}`).join(', ');
 
-      // 2. Create Sale Record
-      const salePayload = {
+      // 2. Create Sale Record (writes discount_amount with schema-safe fallback)
+      const baseSalePayload = {
         customer_id: customer?.id || null,
         customer_name: customer?.name || 'Cliente Avulso',
         payment_method: paymentMethod,
         subtotal,
-        tax: discount, // Existing sales schema stores discount in `tax`
+        tax: 0,
+        discount_amount: discount,
         total,
         paid_amount: statusFinanceiro === 'Pago' ? total : 0,
+        paid_at: statusFinanceiro === 'Pago' ? nowIso : null,
         change: 0,
         notes: `Venda via PDV (${sellerName}). Itens: ${itemsSummary}${discountNote}`,
         created_at: nowIso,
       };
 
-      const { data: createdSale, error: saleErr } = await supabase
+      let { data: createdSale, error: saleErr } = await supabase
         .from('sales')
-        .insert(salePayload)
+        .insert(baseSalePayload)
         .select('id')
         .single();
 
+      if (saleErr && /(discount_amount|paid_at)/i.test(saleErr.message)) {
+        const legacyPayload = {
+          customer_id: customer?.id || null,
+          customer_name: customer?.name || 'Cliente Avulso',
+          payment_method: paymentMethod,
+          subtotal,
+          tax: discount,
+          total,
+          paid_amount: statusFinanceiro === 'Pago' ? total : 0,
+          change: 0,
+          notes: `Venda via PDV (${sellerName}). Itens: ${itemsSummary}${discountNote}`,
+          created_at: nowIso,
+        };
+        const retry = await supabase
+          .from('sales')
+          .insert(legacyPayload)
+          .select('id')
+          .single();
+        createdSale = retry.data;
+        saleErr = retry.error;
+      }
+
       if (saleErr || !createdSale) {
         throw new Error(saleErr?.message || 'Não foi possível gravar a venda.');
+      }
+
+      if (priceEdits.length > 0 || discount > 0) {
+        await logFinancialAudit({
+          actionType: 'insert',
+          tableName: 'sales',
+          recordId: (createdSale as { id: string }).id,
+          userName: sellerName,
+          changes: {
+            action: 'pdv_price_or_discount_override',
+            role: profile?.role ?? 'unknown',
+            subtotal,
+            discount,
+            total,
+            price_edits: priceEdits,
+          },
+        });
       }
 
       // 3. Aggregate product quantities and apply stock deductions against LIVE stock

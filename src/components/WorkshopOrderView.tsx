@@ -15,7 +15,6 @@ import {
   calculateOrderFinancials,
   logFinancialAudit,
   logOsStageTransition,
-  reverseOrderStockDeductions,
 } from '../lib/osStockSync';
 
 interface Customer { id: string; name: string; city: string; phone: string }
@@ -537,6 +536,10 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
 
   async function save() {
     if (!order.customer_id) { alert('Selecione um cliente.'); return; }
+    if (!isNew && (loadedStatus === 'Concluída' || loadedStatus === 'Cancelada') && order.status !== loadedStatus) {
+      alert('OS concluída ou cancelada não pode regredir de status manualmente. Utilize o botão oficial de "Reabrir OS".');
+      return;
+    }
     if (!isNew && (order.status === 'Concluída' || order.status === 'Cancelada') && loadedStatus !== order.status) {
       alert('Para concluir ou cancelar a OS com controle de estoque e financeiro, utilize os botões na aba "Acerto Financeiro".');
       return;
@@ -814,57 +817,26 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
   const [canceling, setCanceling] = useState(false);
 
   async function cancelOS() {
+    if (order.status_financeiro === 'pago' || Boolean(order.paid_at)) {
+      alert('Esta OS já consta como PAGA. Execute primeiro "Estornar Pagamento e Reabrir OS" antes de cancelar.');
+      return;
+    }
     if (!window.confirm('Tem certeza que deseja cancelar esta Ordem de Serviço? Esta ação não pode ser desfeita e os lançamentos serão ajustados.')) return;
     setCanceling(true);
 
     try {
-      const prevStatus = order.status || loadedStatus;
-      const orderNumPadded = String(order.order_number ?? 0).padStart(4, '0');
-
-      await supabase.from('service_orders').update({
-        status: 'Cancelada',
-        status_financeiro: 'cancelada',
-        updated_at: new Date().toISOString(),
-      }).eq('id', orderId);
-
-      // Reverses ONLY stock that was actually deducted by this OS
-      const reversedCount = await reverseOrderStockDeductions({
-        orderId,
-        orderNumber: order.order_number ?? 0,
-        responsible: operatorName,
-        reason: `Retorno por cancelamento de OS #${orderNumPadded}`,
+      const { error: rpcCancelErr } = await supabase.rpc('rpc_cancel_os', {
+        p_order_id: orderId,
+        p_reason: 'OS cancelada pelo operador administrativo',
       });
-
-      await supabase.from('boletos')
-        .update({ status: 'vencido', notes: `Boleto cancelado devido ao cancelamento da OS #${orderNumPadded}` })
-        .eq('service_order_id', orderId)
-        .neq('status', 'pago');
-
-      await logOsStageTransition({
-        orderId,
-        fromStatus: prevStatus,
-        toStatus: 'Cancelada',
-        userName: operatorName,
-        userId: profile?.id,
-        notes: 'OS cancelada pelo operador administrativo',
-      });
-
-      await logFinancialAudit({
-        actionType: 'update',
-        tableName: 'service_orders',
-        recordId: orderId,
-        userName: operatorName,
-        changes: {
-          action: 'cancel_os',
-          previous_status: prevStatus,
-          stock_products_reversed: reversedCount,
-        },
-      });
+      if (rpcCancelErr) {
+        throw new Error(rpcCancelErr.message);
+      }
 
       await loadOrder();
     } catch (err) {
       console.error(err);
-      alert('Erro ao cancelar a Ordem de Serviço.');
+      alert(err instanceof Error ? err.message : 'Erro ao cancelar a Ordem de Serviço.');
     } finally {
       setCanceling(false);
     }

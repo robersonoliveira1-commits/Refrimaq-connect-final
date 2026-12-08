@@ -857,13 +857,25 @@ export default function FinancePage({ onMenuClick, refresh, onOpenOrder }: Props
         },
       });
     } else if (entry.source === 'sale') {
-      const { error } = await supabase
+      let { error } = await supabase
         .from('sales')
         .update({
           paid_amount: entry.total,
           payment_method: method,
+          paid_at: paidIso,
         })
         .eq('id', entry.id);
+
+      if (error && /paid_at/i.test(error.message)) {
+        const retry = await supabase
+          .from('sales')
+          .update({
+            paid_amount: entry.total,
+            payment_method: method,
+          })
+          .eq('id', entry.id);
+        error = retry.error;
+      }
 
       if (error) {
         return `Erro ao registrar pagamento da Venda PDV: ${error.message}`;
@@ -883,13 +895,25 @@ export default function FinancePage({ onMenuClick, refresh, onOpenOrder }: Props
         },
       });
     } else {
-      const { error } = await supabase
+      let { error } = await supabase
         .from('used_item_sales')
         .update({
           status: 'Paga',
           payment_method: method,
+          paid_at: paidIso,
         })
         .eq('id', entry.id);
+
+      if (error && /paid_at/i.test(error.message)) {
+        const retry = await supabase
+          .from('used_item_sales')
+          .update({
+            status: 'Paga',
+            payment_method: method,
+          })
+          .eq('id', entry.id);
+        error = retry.error;
+      }
 
       if (error) {
         return `Erro ao registrar pagamento da Venda de Usado: ${error.message}`;

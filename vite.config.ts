@@ -52,7 +52,7 @@ function resolveBuildDateBr(): string {
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  server: { host: '0.0.0.0', port: 3000, allowedHosts: ['video-creative-sulfide.ngrok-free.dev', 'all'] },
+  server: { host: '0.0.0.0', port: 3000 },
   plugins: [react()],
   define: {
     __APP_VERSION__: JSON.stringify(resolveAppVersion()),

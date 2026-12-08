@@ -53,6 +53,10 @@ export interface CustomerDependencyCounts {
   boletos: number;
   routeStops: number;
   equipments: number;
+  contacts?: number;
+  contactSchedules?: number;
+  customerProducts?: number;
+  serviceRequests?: number;
 }
 
 export interface BlockedCustomerSummary {
@@ -339,6 +343,56 @@ export function normalizeDigits(value: unknown): string {
   return String(value).replace(/\D/g, '');
 }
 
+/**
+ * Normalizes Brazilian phone numbers for deduplication, stripping country code 55
+ * and normalizing the mobile 9th digit so (51) 99999-8888 matches (51) 9999-8888.
+ */
+export function normalizePhoneCanonical(value: unknown): string {
+  let digits = normalizeDigits(value);
+  if (digits.length >= 12 && digits.startsWith('55')) {
+    digits = digits.slice(2);
+  }
+  if (digits.length === 11 && digits[2] === '9') {
+    return digits.slice(0, 2) + digits.slice(3);
+  }
+  if (digits.length >= 10) {
+    return digits.slice(-10);
+  }
+  return digits;
+}
+
+/**
+ * Restores leading zeros stripped by Excel numeric cells for CPF (11) / CNPJ (14).
+ */
+export function preserveExcelDocumentLeadingZeros(raw: unknown): string {
+  const digits = normalizeDigits(raw);
+  if (!digits) return '';
+  if (typeof raw === 'number') {
+    if (digits.length >= 8 && digits.length < 11) return digits.padStart(11, '0');
+    if (digits.length >= 12 && digits.length < 14) return digits.padStart(14, '0');
+  }
+  return String(raw ?? '').trim();
+}
+
+/**
+ * Masks CPF/CNPJ for LGPD display in tables and profiles.
+ */
+export function maskDocument(value: string | null | undefined): string {
+  const raw = (value ?? '').trim();
+  if (!raw) return '';
+  const digits = normalizeDigits(raw);
+  if (digits.length === 11) {
+    return `***.***.***-${digits.slice(-2)}`;
+  }
+  if (digits.length === 14) {
+    return `**.***.***/****-${digits.slice(-2)}`;
+  }
+  if (digits.length > 4) {
+    return `${'*'.repeat(digits.length - 4)}${digits.slice(-4)}`;
+  }
+  return raw;
+}
+
 export function normalizeSearchText(value: unknown): string {
   if (value === null || value === undefined) return '';
   return String(value)
@@ -356,10 +410,10 @@ export function findPotentialCustomerDuplicates<T extends CustomerLike>(
   const draftName = normalizeSearchText(draft.name);
   const draftDoc = normalizeDigits(draft.document);
   const draftPhones = new Set<string>();
-  const p1 = normalizeDigits(draft.phone);
-  const p2 = normalizeDigits(draft.whatsapp);
-  if (p1.length >= 10) draftPhones.add(p1.slice(-10));
-  if (p2.length >= 10) draftPhones.add(p2.slice(-10));
+  const p1 = normalizePhoneCanonical(draft.phone);
+  const p2 = normalizePhoneCanonical(draft.whatsapp);
+  if (p1.length >= 10) draftPhones.add(p1);
+  if (p2.length >= 10) draftPhones.add(p2);
 
   const matches: CustomerDuplicateMatch<T>[] = [];
 
@@ -382,11 +436,11 @@ export function findPotentialCustomerDuplicates<T extends CustomerLike>(
     }
 
     if (draftPhones.size > 0) {
-      const cp1 = normalizeDigits(c.phone);
-      const cp2 = normalizeDigits(c.whatsapp);
+      const cp1 = normalizePhoneCanonical(c.phone);
+      const cp2 = normalizePhoneCanonical(c.whatsapp);
       const phoneHit =
-        (cp1.length >= 10 && draftPhones.has(cp1.slice(-10))) ||
-        (cp2.length >= 10 && draftPhones.has(cp2.slice(-10)));
+        (cp1.length >= 10 && draftPhones.has(cp1)) ||
+        (cp2.length >= 10 && draftPhones.has(cp2));
       if (phoneHit) {
         reasons.push('Mesmo telefone/WhatsApp');
       }
@@ -668,8 +722,8 @@ export function parseSpreadsheetCsv(rawText: string): string[][] {
 }
 
 export function isSameCustomerImportMatch(
-  existing: Pick<CustomerLike, 'name' | 'document' | 'email'>,
-  incoming: { name?: string; document?: string; email?: string }
+  existing: Pick<CustomerLike, 'name' | 'document' | 'email' | 'phone' | 'whatsapp'>,
+  incoming: { name?: string; document?: string; email?: string; phone?: string; whatsapp?: string }
 ): boolean {
   const incDoc = normalizeDigits(incoming.document);
   const extDoc = normalizeDigits(existing.document);
@@ -678,6 +732,16 @@ export function isSameCustomerImportMatch(
   const incEmail = normalizeSearchText(incoming.email);
   const extEmail = normalizeSearchText(existing.email);
   if (incEmail && extEmail && incEmail === extEmail) return true;
+
+  const incPhones = [normalizePhoneCanonical(incoming.phone), normalizePhoneCanonical(incoming.whatsapp)].filter(
+    (p) => p.length >= 10
+  );
+  if (incPhones.length > 0) {
+    const extPhones = new Set(
+      [normalizePhoneCanonical(existing.phone), normalizePhoneCanonical(existing.whatsapp)].filter((p) => p.length >= 10)
+    );
+    if (incPhones.some((p) => extPhones.has(p))) return true;
+  }
 
   const incName = normalizeSearchText(incoming.name);
   const extName = normalizeSearchText(existing.name);
@@ -725,6 +789,10 @@ export function emptyDependencyCounts(): CustomerDependencyCounts {
     boletos: 0,
     routeStops: 0,
     equipments: 0,
+    contacts: 0,
+    contactSchedules: 0,
+    customerProducts: 0,
+    serviceRequests: 0,
   };
 }
 
@@ -745,6 +813,10 @@ export function summarizeCustomerDependencies(
       boletos: raw.boletos ?? 0,
       routeStops: raw.routeStops ?? 0,
       equipments: raw.equipments ?? 0,
+      contacts: raw.contacts ?? 0,
+      contactSchedules: raw.contactSchedules ?? 0,
+      customerProducts: raw.customerProducts ?? 0,
+      serviceRequests: raw.serviceRequests ?? 0,
     };
 
     const reasons: string[] = [];
@@ -754,6 +826,10 @@ export function summarizeCustomerDependencies(
     if (counts.boletos > 0) reasons.push(`${counts.boletos} boleto(s)`);
     if (counts.routeStops > 0) reasons.push(`${counts.routeStops} parada(s) em rota`);
     if (counts.equipments > 0) reasons.push(`${counts.equipments} equipamento(s)`);
+    if ((counts.contacts ?? 0) > 0) reasons.push(`${counts.contacts} contato(s)`);
+    if ((counts.contactSchedules ?? 0) > 0) reasons.push(`${counts.contactSchedules} agendamento(s)`);
+    if ((counts.customerProducts ?? 0) > 0) reasons.push(`${counts.customerProducts} produto(s) do cliente`);
+    if ((counts.serviceRequests ?? 0) > 0) reasons.push(`${counts.serviceRequests} solicitação(ões) do site`);
 
     const totalLinks =
       counts.serviceOrders +
@@ -761,7 +837,11 @@ export function summarizeCustomerDependencies(
       counts.budgets +
       counts.boletos +
       counts.routeStops +
-      counts.equipments;
+      counts.equipments +
+      (counts.contacts ?? 0) +
+      (counts.contactSchedules ?? 0) +
+      (counts.customerProducts ?? 0) +
+      (counts.serviceRequests ?? 0);
 
     if (totalLinks > 0) {
       blocked.push({

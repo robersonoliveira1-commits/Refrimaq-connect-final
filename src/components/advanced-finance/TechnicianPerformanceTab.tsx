@@ -1,8 +1,7 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { supabase } from '../../lib/supabase';
+import { formatBrl as fmtCurrency } from '../../lib/formatters';
 import { Users, Loader2, TrendingUp, Clock, Settings, RotateCcw, ArrowLeft, FileText, Search } from 'lucide-react';
-
-const fmtCurrency = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 interface TechStats {
   id: string;
@@ -25,9 +24,7 @@ export default function TechnicianPerformanceTab() {
 
   const [selectedTech, setSelectedTech] = useState<{id: string, name: string} | null>(null);
 
-  useEffect(() => { loadAll(); }, [dateFrom, dateTo]);
-
-  async function loadAll() {
+  const loadAll = useCallback(async () => {
     setLoading(true);
     const { data: techData } = await supabase.from('user_profiles').select('id, full_name').eq('active', true);
     const { data: osData } = await supabase.from('service_orders')
@@ -79,7 +76,9 @@ export default function TechnicianPerformanceTab() {
 
     setStats(finalStats);
     setLoading(false);
-  }
+  }, [dateFrom, dateTo]);
+
+  useEffect(() => { loadAll(); }, [loadAll]);
 
   const totals = useMemo(() => {
     return stats.reduce((acc, st) => {

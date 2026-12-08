@@ -11,6 +11,7 @@ import {
   getContactStatus, getStatusLabel, formatDate, formatDateTime, daysSince
 } from '../lib/types';
 import { calculateOrderFinancials, OSPartLike } from '../lib/osCalculations';
+import { BRL_FORMATTER as BRL } from '../lib/formatters';
 import {
   extractCustomerSegment,
   stripSegmentTagFromNotes,
@@ -125,8 +126,6 @@ const BLANK_EQUIP_FORM = {
   equip_gas: '',
   equip_voltage: '',
 };
-
-const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 
 export default function CustomerProfile({
   customerId,

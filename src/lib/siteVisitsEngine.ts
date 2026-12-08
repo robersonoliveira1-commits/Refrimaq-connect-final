@@ -1,3 +1,5 @@
+import { buildCsvWithBom } from './csvUtils';
+
 export type SiteVisitActivity = 'corretivo' | 'sanitizacao' | 'projeto_instalacao';
 export type SiteVisitStatus =
   | 'novo'
@@ -333,14 +335,6 @@ export function buildClientWhatsAppReplyUrl(visit: SiteVisitRequestRow): string 
   return `https://wa.me/${fullPhone}?text=${encodeURIComponent(msg)}`;
 }
 
-function escapeCsvCell(value: string): string {
-  const clean = value.replace(/\r?\n/g, ' | ');
-  if (clean.includes(';') || clean.includes('"')) {
-    return `"${clean.replace(/"/g, '""')}"`;
-  }
-  return clean;
-}
-
 export function buildSiteVisitsCsv(visits: SiteVisitRequestRow[]): string {
   const header = [
     'Protocolo',
@@ -374,6 +368,5 @@ export function buildSiteVisitsCsv(visits: SiteVisitRequestRow[]): string {
     v.summary_text,
   ]);
 
-  const lines = [header, ...rows].map(cols => cols.map(c => escapeCsvCell(String(c ?? ''))).join(';'));
-  return '\uFEFF' + lines.join('\r\n');
+  return buildCsvWithBom(header, rows, { flattenNewlines: true, lineEnding: '\r\n' });
 }

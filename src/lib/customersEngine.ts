@@ -1,3 +1,5 @@
+import { buildCsvWithBom } from './csvUtils';
+
 export type CustomerContactStatus = 'green' | 'yellow' | 'red' | 'gray';
 export type CustomerSortBy = 'name_asc' | 'oldest_contact' | 'newest_created';
 export type CustomerGpsFilter = 'all' | 'with_gps' | 'without_gps';
@@ -539,17 +541,7 @@ export function coerceCellToString(value: unknown): string {
   return String(value).trim();
 }
 
-function escapeCsvCell(value: unknown): string {
-  const str = value === null || value === undefined ? '' : String(value);
-  if (!str) return '';
-  if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
 export function buildCustomersCsv(customers: CustomerLike[]): string {
-  const BOM = '\uFEFF';
   const header = [
     'Nome',
     'Telefone',
@@ -574,26 +566,26 @@ export function buildCustomersCsv(customers: CustomerLike[]): string {
     const cleanNotes = stripSegmentTagFromNotes(c.notes);
     const equips = Array.isArray(c.equipment_types) ? c.equipment_types.join(', ') : '';
     return [
-      escapeCsvCell(c.name),
-      escapeCsvCell(c.phone),
-      escapeCsvCell(c.whatsapp),
-      escapeCsvCell(c.email),
-      escapeCsvCell(segment),
-      escapeCsvCell(c.address),
-      escapeCsvCell(c.city),
-      escapeCsvCell(c.state),
-      escapeCsvCell(c.zip_code),
-      escapeCsvCell(c.document),
-      escapeCsvCell(equips),
-      escapeCsvCell(c.latitude ?? ''),
-      escapeCsvCell(c.longitude ?? ''),
-      escapeCsvCell(cleanNotes),
-      escapeCsvCell(c.last_contact_at ? formatLocalDate(c.last_contact_at) : ''),
-      escapeCsvCell(c.created_at ? formatLocalDate(c.created_at) : ''),
-    ].join(';');
+      c.name,
+      c.phone,
+      c.whatsapp,
+      c.email,
+      segment,
+      c.address,
+      c.city,
+      c.state,
+      c.zip_code,
+      c.document,
+      equips,
+      c.latitude ?? '',
+      c.longitude ?? '',
+      cleanNotes,
+      c.last_contact_at ? formatLocalDate(c.last_contact_at) : '',
+      c.created_at ? formatLocalDate(c.created_at) : '',
+    ];
   });
 
-  return BOM + header.join(';') + '\n' + rows.join('\n');
+  return buildCsvWithBom(header, rows);
 }
 
 function detectCsvDelimiter(firstLine: string): string {

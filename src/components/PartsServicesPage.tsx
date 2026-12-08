@@ -10,6 +10,25 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
 import { logFinancialAudit } from '../lib/osStockSync';
 import { toLocalDateKey, formatLocalDateBR } from '../lib/financeEngine';
+import { formatBrl } from '../lib/formatters';
+import {
+  PartProduct as Product,
+  ServiceCatalogItem as Service,
+  StockMovementRow as StockMovement,
+  StockAuditRow as StockAudit,
+  AuditItemRow as AuditItem,
+  deleteStockAudit,
+  fetchActiveProducts,
+  fetchActiveServices,
+  fetchAuditItems,
+  fetchAuditsAndProducts,
+  fetchInventoryReportData,
+  fetchMovementsAndProducts,
+  saveServiceItem,
+  softDeleteProduct,
+  softDeleteService,
+  uploadPartPhoto,
+} from '../services/partsServicesService';
 import {
   ManualMovementType,
   ReportPeriod,
@@ -30,72 +49,6 @@ import { printHtml } from '../utils/print';
 import Header from './Header';
 import PartsServicesPDVTab from './PartsServicesPDVTab';
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-interface Product {
-  id: string;
-  internal_code: string;
-  name: string;
-  category: string;
-  manufacturer: string;
-  unit: string;
-  cost_price: number;
-  unit_price: number;
-  stock_quantity: number;
-  stock_min: number;
-  location: string;
-  part_notes: string;
-  photo_url: string;
-  description: string;
-  created_at: string;
-  updated_at: string;
-}
-
-interface Service {
-  id: string;
-  name: string;
-  category: string;
-  estimated_time: string;
-  technician_name: string;
-  price: number;
-  notes: string;
-  active: boolean;
-  created_at: string;
-}
-
-interface StockMovement {
-  id: string;
-  product_id: string;
-  product_name: string;
-  movement_type: string;
-  quantity: number;
-  quantity_before: number;
-  quantity_after: number;
-  reason: string;
-  responsible: string;
-  created_at: string;
-}
-
-interface StockAudit {
-  id: string;
-  responsible: string;
-  notes: string;
-  status: string;
-  created_at: string;
-  closed_at: string | null;
-}
-
-interface AuditItem {
-  id: string;
-  audit_id: string;
-  product_id: string;
-  product_name: string;
-  system_quantity: number;
-  counted_quantity: number | null;
-  divergence: number | null;
-  justification: string;
-}
-
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const PART_CATEGORIES = ['Refrigeração', 'Elétrico', 'Hidráulico', 'Mecânico', 'Insumo', 'Ferramenta', 'Componente', 'Outros'];
@@ -108,8 +61,7 @@ const JUSTIFICATIONS  = ['Compra', 'Devolução de cliente', 'Ajuste de inventá
 const PECAS_PAGE_SIZE = 25;
 const MV_PAGE_SIZE = 20;
 
-const fmtCurrency = (v: number | undefined | null) =>
-  (v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const fmtCurrency = (v: number | undefined | null) => formatBrl(v);
 const fmtDate = (d: string | null | undefined) => formatLocalDateBR(d);
 const fmtDateTime = (d: string | null | undefined) => (d ? new Date(d).toLocaleString('pt-BR') : '—');
 
@@ -119,23 +71,6 @@ const labelCls = 'text-xs font-semibold text-slate-600 block mb-1';
 type Tab = 'pecas' | 'servicos' | 'pdv' | 'movimentacoes' | 'auditoria' | 'relatorios';
 
 interface Props { onMenuClick: () => void; refresh: number }
-
-async function fetchAllPages<T>(
-  queryPage: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
-  pageSize = 1000,
-  maxPages = 20
-): Promise<T[]> {
-  const all: T[] = [];
-  for (let p = 0; p < maxPages; p++) {
-    const from = p * pageSize;
-    const to = from + pageSize - 1;
-    const { data, error } = await queryPage(from, to);
-    if (error || !data || data.length === 0) break;
-    all.push(...(data as T[]));
-    if (data.length < pageSize) break;
-  }
-  return all;
-}
 
 function downloadCsvFile(csv: string, filename: string) {
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -279,9 +214,7 @@ function PecasTab({
 
   const load = useCallback(async () => {
     setLoading(true);
-    const data = await fetchAllPages<Product>((from, to) =>
-      supabase.from('products').select('*').eq('active', true).order('name').range(from, to)
-    );
+    const data = await fetchActiveProducts();
     setProducts(data);
     setLoading(false);
   }, []);
@@ -391,19 +324,7 @@ function PecasTab({
     setUploadingPhoto(true);
     setFormError(null);
     try {
-      const ext = file.name.split('.').pop() || 'jpg';
-      const path = `parts_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
-      let publicUrl = '';
-
-      const primary = await supabase.storage.from('used-items-photos').upload(path, file, { upsert: true });
-      if (!primary.error && primary.data) {
-        publicUrl = supabase.storage.from('used-items-photos').getPublicUrl(primary.data.path).data.publicUrl;
-      } else {
-        const fallback = await supabase.storage.from('product-photos').upload(path, file, { upsert: true });
-        if (fallback.error || !fallback.data) throw fallback.error || new Error('Falha no upload');
-        publicUrl = supabase.storage.from('product-photos').getPublicUrl(fallback.data.path).data.publicUrl;
-      }
-
+      const publicUrl = await uploadPartPhoto(file);
       setEditItem(prev => (prev ? { ...prev, photo_url: publicUrl } : prev));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro desconhecido';
@@ -532,9 +453,9 @@ function PecasTab({
 
   async function handleDelete(id: string) {
     setDeleting(id);
-    const { error } = await supabase.from('products').update({ active: false, updated_at: new Date().toISOString() }).eq('id', id);
-    if (error) {
-      alert(`Erro ao excluir peça: ${error.message}`);
+    const err = await softDeleteProduct(id);
+    if (err) {
+      alert(`Erro ao excluir peça: ${err}`);
     }
     setDeleting(null);
     setDeleteConfirm(null);
@@ -1131,9 +1052,7 @@ function ServicosTab({ refresh }: { refresh: number }) {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const data = await fetchAllPages<Service>((from, to) =>
-      supabase.from('services').select('*').eq('active', true).order('name').range(from, to)
-    );
+    const data = await fetchActiveServices();
     setServices(data);
     setLoading(false);
   }, []);
@@ -1172,12 +1091,9 @@ function ServicosTab({ refresh }: { refresh: number }) {
       updated_at: new Date().toISOString(),
     };
 
-    const res = editItem.id
-      ? await supabase.from('services').update(payload).eq('id', editItem.id)
-      : await supabase.from('services').insert(payload);
-
-    if (res.error) {
-      setFormError(`Erro ao salvar serviço: ${res.error.message}`);
+    const err = await saveServiceItem(editItem.id, payload);
+    if (err) {
+      setFormError(`Erro ao salvar serviço: ${err}`);
       setSaving(false);
       return;
     }
@@ -1189,8 +1105,8 @@ function ServicosTab({ refresh }: { refresh: number }) {
 
   async function handleDelete(id: string) {
     setDeleting(id);
-    const { error } = await supabase.from('services').update({ active: false, updated_at: new Date().toISOString() }).eq('id', id);
-    if (error) alert(`Erro ao excluir serviço: ${error.message}`);
+    const err = await softDeleteService(id);
+    if (err) alert(`Erro ao excluir serviço: ${err}`);
     setDeleting(null);
     setDeleteConfirm(null);
     await load();
@@ -1379,14 +1295,7 @@ function MovimentacoesTab({
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [mv, pr] = await Promise.all([
-      fetchAllPages<StockMovement>((from, to) =>
-        supabase.from('stock_movements').select('*').order('created_at', { ascending: false }).range(from, to)
-      ),
-      fetchAllPages<Product>((from, to) =>
-        supabase.from('products').select('id,name,stock_quantity,unit,cost_price').eq('active', true).order('name').range(from, to)
-      ),
-    ]);
+    const { movements: mv, products: pr } = await fetchMovementsAndProducts();
     setMovements(mv);
     setProducts(pr);
     setLoading(false);
@@ -1972,14 +1881,7 @@ function AuditoriaTab({ userName }: { userName: string }) {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [au, pr] = await Promise.all([
-      fetchAllPages<StockAudit>((from, to) =>
-        supabase.from('stock_audits').select('*').order('created_at', { ascending: false }).range(from, to)
-      ),
-      fetchAllPages<Product>((from, to) =>
-        supabase.from('products').select('id,internal_code,name,category,stock_quantity,unit,stock_min,location').eq('active', true).order('name').range(from, to)
-      ),
-    ]);
+    const { audits: au, products: pr } = await fetchAuditsAndProducts();
     setAudits(au);
     setProducts(pr);
     setLoading(false);
@@ -1994,9 +1896,7 @@ function AuditoriaTab({ userName }: { userName: string }) {
     setCatFilter('');
     setStatusChip('all');
 
-    const data = await fetchAllPages<AuditItem>((from, to) =>
-      supabase.from('stock_audit_items').select('*').eq('audit_id', audit.id).order('product_name').range(from, to)
-    );
+    const data = await fetchAuditItems(audit.id);
     setAuditItems(data);
     const initialDrafts: Record<string, string> = {};
     for (const item of data) {
@@ -2048,9 +1948,9 @@ function AuditoriaTab({ userName }: { userName: string }) {
 
   async function deleteOpenAudit(audit: StockAudit) {
     if (!confirm('Cancelar e excluir esta auditoria em aberto? Nenhuma alteração foi aplicada ao estoque.')) return;
-    const { error } = await supabase.from('stock_audits').delete().eq('id', audit.id);
-    if (error) {
-      alert(`Erro ao excluir auditoria: ${error.message}`);
+    const err = await deleteStockAudit(audit.id);
+    if (err) {
+      alert(`Erro ao excluir auditoria: ${err}`);
       return;
     }
     setActiveAudit(null);
@@ -2521,20 +2421,10 @@ function RelatoriosTab({ refresh }: { refresh: number }) {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [pr, mv, sv] = await Promise.all([
-      fetchAllPages<Product>((from, to) =>
-        supabase.from('products').select('*').eq('active', true).range(from, to)
-      ),
-      fetchAllPages<StockMovement>((from, to) =>
-        supabase.from('stock_movements').select('*').order('created_at', { ascending: false }).range(from, to)
-      ),
-      fetchAllPages<Service>((from, to) =>
-        supabase.from('services').select('id').eq('active', true).range(from, to)
-      ),
-    ]);
+    const { products: pr, movements: mv, servicesCount: sc } = await fetchInventoryReportData();
     setProducts(pr);
     setMovements(mv);
-    setServicesCount(sv.length);
+    setServicesCount(sc);
     setLoading(false);
   }, []);
 

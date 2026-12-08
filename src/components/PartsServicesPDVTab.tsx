@@ -11,6 +11,7 @@ import {
   validatePdvCheckout,
 } from '../lib/partsServicesEngine';
 import { formatLocalDateBR } from '../lib/financeEngine';
+import { formatBrl as fmtCurrency } from '../lib/formatters';
 import {
   Search, Plus, Minus, Trash2, CheckCircle2, FileText, ShoppingCart, Loader2,
   Tag, User, Package, Calculator, DollarSign, FolderOpen, X, Edit, Save,
@@ -56,10 +57,6 @@ const PDV_PAYMENT_METHODS = [
 ];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function fmtCurrency(val: number) {
-  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val || 0);
-}
 
 function formatDateTime(d: string | null) {
   if (!d) return '—';

@@ -1,6 +1,6 @@
 import { SiteProductRow } from '../lib/siteCatalogEngine';
 
-export const SITE_CATALOG_SEED: Array<Omit<SiteProductRow, 'id' | 'item_code'>> = [
+export const SITE_CATALOG_SEED: Array<Omit<SiteProductRow, 'id' | 'item_code' | 'gallery_urls'>> = [
   {
     "slug": "caixa-termica-fest-ice-memo-360-litros",
     "title": "Caixa Térmica Fest Ice Memo - 360 Litros",

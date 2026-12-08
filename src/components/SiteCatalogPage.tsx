@@ -23,11 +23,9 @@ import {
   Image as ImageIcon,
   Wrench,
 } from 'lucide-react';
-import { supabase } from '../lib/supabase';
 import Header from './Header';
 import SiteVisitsTab from './SiteVisitsTab';
 import SiteBannersTab from './SiteBannersTab';
-import { getBannerScheduleStatus, getLocalTodayIso } from '../lib/siteBannersEngine';
 import {
   MAX_SITE_PRODUCT_IMAGES,
   SITE_CATEGORIES,
@@ -36,26 +34,28 @@ import {
   SiteCategoryId,
   SiteProductRow,
   buildSiteCatalogCsv,
-  embedProductMetadataInDescription,
   filterSiteProducts,
   formatSitePrice,
   getSiteCategoryLabel,
-  isMissingGalleryUrlsColumnError,
-  isMissingItemCodeColumnError,
-  isMissingSiteProductsTableError,
   normalizeItemCode,
   normalizeSiteProductImages,
   parseSitePriceInput,
   resolveSiteMediaUrl,
-  resolveSiteProductImages,
-  resolveSiteProductItemCode,
   slugifySiteProduct,
   stripItemCodeTag,
   suggestSiteSpecs,
 } from '../lib/siteCatalogEngine';
 import { SITE_CATALOG_SEED } from '../data/siteCatalogSeed';
 import { getLocalTodayFileStamp } from '../lib/customersEngine';
-import { processImageForSlot } from '../lib/imageAutoFit';
+import {
+  deleteSiteProduct,
+  fetchAllSiteProducts,
+  fetchSiteCatalogBadges,
+  saveSiteProduct,
+  seedSiteCatalog,
+  toggleSiteProductField,
+  uploadSiteProductImage,
+} from '../services/siteCatalogService';
 
 interface SiteCatalogPageProps {
   onMenuClick: () => void;
@@ -147,29 +147,10 @@ export default function SiteCatalogPage({
 
   useEffect(() => {
     loadCatalog();
-    // Lightweight badge count for new technical visit requests from the public site
-    supabase
-      .from('service_requests')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'novo')
-      .then(({ count, error }) => {
-        if (!error && typeof count === 'number') {
-          setNewVisitsCount(count);
-        }
-      });
-    supabase
-      .from('site_banners')
-      .select('active, starts_on, ends_on')
-      .eq('active', true)
-      .then(({ data, error }) => {
-        if (!error && data) {
-          const today = getLocalTodayIso();
-          const live = data.filter(
-            b => getBannerScheduleStatus(b as { active: boolean; starts_on: string | null; ends_on: string | null }, today) === 'live'
-          ).length;
-          setLiveBannersCount(live);
-        }
-      });
+    fetchSiteCatalogBadges().then(({ newVisitsCount: visits, liveBannersCount: banners }) => {
+      if (visits !== null) setNewVisitsCount(visits);
+      if (banners !== null) setLiveBannersCount(banners);
+    });
   }, []);
 
   useEffect(() => {
@@ -185,66 +166,20 @@ export default function SiteCatalogPage({
     setErrorMsg('');
     setMissingTable(false);
 
-    const all: SiteProductRow[] = [];
-    const PAGE_SIZE = 1000;
-    let from = 0;
-    let hasMore = true;
-
-    while (hasMore) {
-      const { data, error } = await supabase
-        .from('site_products')
-        .select('*')
-        .order('sort_order', { ascending: true })
-        .order('title', { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-
-      if (error) {
-        if (isMissingSiteProductsTableError(error)) {
-          setMissingTable(true);
-        } else {
-          setErrorMsg(`Erro ao carregar catálogo do site: ${error.message}`);
-        }
-        setLoading(false);
-        return;
-      }
-
-      if (data && data.length > 0) {
-        if (from === 0) {
-          setMissingItemCodeCol(!('item_code' in (data[0] as Record<string, unknown>)));
-        }
-        all.push(
-          ...(data as Array<Record<string, unknown>>).map(r => {
-            const rawDesc = String(r.description ?? '');
-            const galleryUrls = resolveSiteProductImages(r.image_url, r.gallery_urls, rawDesc);
-            return {
-              id: String(r.id),
-              slug: String(r.slug ?? ''),
-              item_code: resolveSiteProductItemCode(r.item_code, rawDesc),
-              title: String(r.title ?? ''),
-              category_id: (r.category_id as SiteCategoryId) ?? 'acessorios',
-              category_label: String(r.category_label ?? getSiteCategoryLabel(String(r.category_id ?? ''))),
-              brand: String(r.brand ?? 'Memo'),
-              price: r.price !== null && r.price !== undefined ? Number(r.price) : null,
-              specs: String(r.specs ?? ''),
-              description: stripItemCodeTag(rawDesc),
-              image_url: galleryUrls[0] ?? '',
-              gallery_urls: galleryUrls,
-              featured: Boolean(r.featured),
-              active: r.active !== false,
-              sort_order: Number(r.sort_order ?? 0),
-              created_at: r.created_at ? String(r.created_at) : undefined,
-              updated_at: r.updated_at ? String(r.updated_at) : undefined,
-            };
-          })
-        );
-        from += PAGE_SIZE;
-        if (data.length < PAGE_SIZE) hasMore = false;
-      } else {
-        hasMore = false;
-      }
+    const res = await fetchAllSiteProducts();
+    if (res.missingTable) {
+      setMissingTable(true);
+      setLoading(false);
+      return;
+    }
+    if (res.errorMessage) {
+      setErrorMsg(res.errorMessage);
+      setLoading(false);
+      return;
     }
 
-    setItems(all);
+    setMissingItemCodeCol(res.missingItemCodeCol);
+    setItems(res.items);
     setBrokenThumbIds(new Set());
     setLoading(false);
   }
@@ -272,23 +207,17 @@ export default function SiteCatalogPage({
   async function handleSeedInitialCatalog() {
     setSeeding(true);
     setErrorMsg('');
-    const BATCH = 50;
     try {
-      for (let i = 0; i < SITE_CATALOG_SEED.length; i += BATCH) {
-        const slice = SITE_CATALOG_SEED.slice(i, i + BATCH);
-        setSeedProgress(`Importando ${Math.min(i + BATCH, SITE_CATALOG_SEED.length)} de ${SITE_CATALOG_SEED.length} produtos...`);
-        const { error } = await supabase
-          .from('site_products')
-          .upsert(slice, { onConflict: 'slug' });
-        if (error) {
-          setErrorMsg(`Erro ao importar catálogo inicial: ${error.message}`);
-          setSeeding(false);
-          setSeedProgress('');
-          return;
-        }
-      }
+      const seedErr = await seedSiteCatalog(
+        SITE_CATALOG_SEED as unknown as Array<Record<string, unknown>>,
+        (imported, total) => setSeedProgress(`Importando ${imported} de ${total} produtos...`)
+      );
       setSeeding(false);
       setSeedProgress('');
+      if (seedErr) {
+        setErrorMsg(seedErr);
+        return;
+      }
       await loadCatalog();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -359,31 +288,6 @@ export default function SiteCatalogPage({
     });
   }
 
-  async function uploadSingleSiteImage(file: File, safeSlug: string, suffix: string): Promise<string> {
-    const processed = await processImageForSlot(file, {
-      preset: 'product',
-      mode: 'auto',
-      baseFileName: safeSlug,
-    });
-    const path = `site-catalog/${safeSlug}-${Date.now()}-${suffix}.${processed.ext}`;
-
-    const primary = await supabase.storage
-      .from('used-items-photos')
-      .upload(path, processed.file, { upsert: true, contentType: processed.file.type });
-
-    if (!primary.error && primary.data) {
-      return supabase.storage.from('used-items-photos').getPublicUrl(primary.data.path).data.publicUrl;
-    }
-
-    const fallback = await supabase.storage
-      .from('product-photos')
-      .upload(path, processed.file, { upsert: true, contentType: processed.file.type });
-    if (fallback.error || !fallback.data) {
-      throw new Error(fallback.error?.message || primary.error?.message || 'Erro no upload da foto.');
-    }
-    return supabase.storage.from('product-photos').getPublicUrl(fallback.data.path).data.publicUrl;
-  }
-
   async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const selectedFiles = Array.from(e.target.files ?? []);
     if (selectedFiles.length === 0) return;
@@ -398,7 +302,7 @@ export default function SiteCatalogPage({
       const safeSlug = slugifySiteProduct(form.title || 'produto');
 
       if (targetSlot !== null && targetSlot >= 0 && targetSlot < MAX_SITE_PRODUCT_IMAGES) {
-        const publicUrl = await uploadSingleSiteImage(selectedFiles[0], safeSlug, `slot${targetSlot + 1}`);
+        const publicUrl = await uploadSiteProductImage(selectedFiles[0], safeSlug, `slot${targetSlot + 1}`);
         setForm(prev => {
           const next: [string, string, string] = [...prev.gallery_urls] as [string, string, string];
           next[targetSlot] = publicUrl;
@@ -414,7 +318,7 @@ export default function SiteCatalogPage({
         const filesToUpload = selectedFiles.slice(0, availableSlots);
         const uploadedUrls: string[] = [];
         for (let i = 0; i < filesToUpload.length; i++) {
-          const url = await uploadSingleSiteImage(filesToUpload[i], safeSlug, `p${i + 1}`);
+          const url = await uploadSiteProductImage(filesToUpload[i], safeSlug, `p${i + 1}`);
           uploadedUrls.push(url);
         }
         setForm(prev => ({
@@ -474,51 +378,22 @@ export default function SiteCatalogPage({
       updated_at: new Date().toISOString(),
     };
 
-    let includeItemCodeCol = !missingItemCodeCol;
-    let includeGalleryCol = true;
-    let lastError: { message: string; code?: string } | null = null;
-
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const payload: Record<string, unknown> = {
-        ...basePayload,
-        description: embedProductMetadataInDescription(cleanDescription, {
-          itemCode: includeItemCodeCol ? '' : normalizedCode,
-          extraGalleryUrls: includeGalleryCol ? [] : extraGallery,
-        }),
-      };
-      if (includeItemCodeCol) {
-        payload.item_code = normalizedCode;
-      }
-      if (includeGalleryCol) {
-        payload.gallery_urls = normalizedGallery;
-      }
-
-      const res = form.id
-        ? await supabase.from('site_products').update(payload).eq('id', form.id)
-        : await supabase.from('site_products').insert(payload);
-
-      if (!res.error) {
-        lastError = null;
-        break;
-      }
-
-      lastError = res.error;
-      let retried = false;
-      if (includeItemCodeCol && isMissingItemCodeColumnError(res.error)) {
-        includeItemCodeCol = false;
-        setMissingItemCodeCol(true);
-        retried = true;
-      }
-      if (includeGalleryCol && isMissingGalleryUrlsColumnError(res.error)) {
-        includeGalleryCol = false;
-        retried = true;
-      }
-      if (!retried) break;
+    const saveRes = await saveSiteProduct({
+      id: form.id,
+      basePayload,
+      cleanDescription,
+      normalizedCode,
+      normalizedGallery,
+      extraGallery,
+      missingItemCodeCol,
+    });
+    if (saveRes.detectedMissingItemCodeCol) {
+      setMissingItemCodeCol(true);
     }
 
     setSaving(false);
-    if (lastError) {
-      setModalError(`Erro ao salvar item: ${lastError.message}`);
+    if (saveRes.errorMessage) {
+      setModalError(saveRes.errorMessage);
       return;
     }
 
@@ -529,12 +404,9 @@ export default function SiteCatalogPage({
   async function handleToggleFeatured(item: SiteProductRow) {
     setErrorMsg('');
     const next = !item.featured;
-    const { error } = await supabase
-      .from('site_products')
-      .update({ featured: next, updated_at: new Date().toISOString() })
-      .eq('id', item.id);
-    if (error) {
-      setErrorMsg(`Erro ao atualizar destaque: ${error.message}`);
+    const err = await toggleSiteProductField(item.id, 'featured', next);
+    if (err) {
+      setErrorMsg(`Erro ao atualizar destaque: ${err}`);
       return;
     }
     setItems(prev => prev.map(p => (p.id === item.id ? { ...p, featured: next } : p)));
@@ -543,12 +415,9 @@ export default function SiteCatalogPage({
   async function handleToggleActive(item: SiteProductRow) {
     setErrorMsg('');
     const next = !item.active;
-    const { error } = await supabase
-      .from('site_products')
-      .update({ active: next, updated_at: new Date().toISOString() })
-      .eq('id', item.id);
-    if (error) {
-      setErrorMsg(`Erro ao atualizar visibilidade: ${error.message}`);
+    const err = await toggleSiteProductField(item.id, 'active', next);
+    if (err) {
+      setErrorMsg(`Erro ao atualizar visibilidade: ${err}`);
       return;
     }
     setItems(prev => prev.map(p => (p.id === item.id ? { ...p, active: next } : p)));
@@ -558,10 +427,10 @@ export default function SiteCatalogPage({
     if (!deleteTarget) return;
     setDeleting(true);
     setErrorMsg('');
-    const { error } = await supabase.from('site_products').delete().eq('id', deleteTarget.id);
+    const err = await deleteSiteProduct(deleteTarget.id);
     setDeleting(false);
-    if (error) {
-      setErrorMsg(`Erro ao excluir item: ${error.message}`);
+    if (err) {
+      setErrorMsg(`Erro ao excluir item: ${err}`);
       setDeleteTarget(null);
       return;
     }

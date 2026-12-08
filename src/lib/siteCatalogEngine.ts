@@ -1,3 +1,6 @@
+import { buildCsvWithBom } from './csvUtils';
+import { BRL_FORMATTER } from './formatters';
+
 export type SiteCategoryId =
   | 'chopeiras-eletricas'
   | 'chopeiras-gelo'
@@ -92,11 +95,6 @@ CREATE POLICY "site_products_auth_update" ON public.site_products FOR UPDATE TO 
 
 DROP POLICY IF EXISTS "site_products_auth_delete" ON public.site_products;
 CREATE POLICY "site_products_auth_delete" ON public.site_products FOR DELETE TO authenticated USING (true);`;
-
-const BRL_FORMATTER = new Intl.NumberFormat('pt-BR', {
-  style: 'currency',
-  currency: 'BRL',
-});
 
 export const DEFAULT_PUBLIC_SITE_ORIGIN = 'https://refrimaq-site.onrender.com';
 
@@ -390,17 +388,7 @@ export function filterSiteProducts(
   });
 }
 
-function escapeCsv(v: unknown): string {
-  const str = v === null || v === undefined ? '' : String(v);
-  if (!str) return '';
-  if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
 export function buildSiteCatalogCsv(items: SiteProductRow[]): string {
-  const BOM = '\uFEFF';
   const header = [
     'Código',
     'Slug',
@@ -414,20 +402,18 @@ export function buildSiteCatalogCsv(items: SiteProductRow[]): string {
     'Imagem',
     'Descrição',
   ];
-  const rows = items.map(item =>
-    [
-      escapeCsv(item.item_code),
-      escapeCsv(item.slug),
-      escapeCsv(item.title),
-      escapeCsv(item.category_label),
-      escapeCsv(item.brand),
-      escapeCsv(item.specs),
-      escapeCsv(item.price !== null ? item.price.toFixed(2).replace('.', ',') : 'Sob consulta'),
-      escapeCsv(item.featured ? 'Sim' : 'Não'),
-      escapeCsv(item.active ? 'Sim' : 'Não'),
-      escapeCsv(item.image_url),
-      escapeCsv(item.description),
-    ].join(';')
-  );
-  return BOM + header.join(';') + '\n' + rows.join('\n');
+  const rows = items.map(item => [
+    item.item_code,
+    item.slug,
+    item.title,
+    item.category_label,
+    item.brand,
+    item.specs,
+    item.price !== null ? item.price.toFixed(2).replace('.', ',') : 'Sob consulta',
+    item.featured ? 'Sim' : 'Não',
+    item.active ? 'Sim' : 'Não',
+    item.image_url,
+    item.description,
+  ]);
+  return buildCsvWithBom(header, rows);
 }

@@ -302,7 +302,7 @@ export default function TechnicianView() {
   const routeNavUrl = useMemo(() => googleMapsNavUrl(pendingStops), [pendingStops]);
   const todayIndex = getTodayDayIndex();
 
-  async function persistOrder(stops: TechStop[]) {
+  const persistOrder = useCallback(async (stops: TechStop[]) => {
     if (!route) return;
     if (isOnline()) {
       const updates = stops.map((s, idx) => supabase.from('route_stops').update({ stop_order: idx }).eq('id', s.id));
@@ -313,7 +313,7 @@ export default function TechnicianView() {
       });
       setOfflineBadge(getQueueLength());
     }
-  }
+  }, [route]);
 
   async function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
@@ -513,7 +513,7 @@ export default function TechnicianView() {
     }
 
     setActioningId(null);
-  }, [route, actioningId, profile, selectedDay]);
+  }, [route, actioningId, profile, selectedDay, persistOrder]);
 
   if (loading) {
     return (

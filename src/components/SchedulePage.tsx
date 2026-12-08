@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Calendar, CheckCircle, User, Clock } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { ContactSchedule, Customer, formatDateTime } from '../lib/types';
@@ -15,11 +15,7 @@ export default function SchedulePage({ onSelectCustomer, onMenuClick, refresh }:
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'pending' | 'completed' | 'all'>('pending');
 
-  useEffect(() => {
-    loadSchedules();
-  }, [refresh, filter]);
-
-  async function loadSchedules() {
+  const loadSchedules = useCallback(async () => {
     setLoading(true);
     let query = supabase
       .from('contact_schedules')
@@ -32,7 +28,11 @@ export default function SchedulePage({ onSelectCustomer, onMenuClick, refresh }:
     const { data } = await query;
     if (data) setSchedules(data as (ContactSchedule & { customers: Customer })[]);
     setLoading(false);
-  }
+  }, [filter]);
+
+  useEffect(() => {
+    loadSchedules();
+  }, [refresh, loadSchedules]);
 
   async function completeSchedule(id: string) {
     await supabase.from('contact_schedules').update({ completed: true }).eq('id', id);

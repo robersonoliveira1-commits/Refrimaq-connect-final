@@ -1,6 +1,6 @@
 import { printHtml } from '../utils/print';
 import { compressImageFile } from '../utils/imageCompressor';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   ArrowLeft, Save, Loader2, Plus, Trash2, CheckCircle2, Package, FileText,
   History, CreditCard, Search, Camera, X, Download, AlertCircle, Wrench,
@@ -216,11 +216,6 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
   // Company config (for PDF)
   const [companyConfig, setCompanyConfig] = useState<CompanyConfig>(EMPTY_CONFIG);
 
-  useEffect(() => {
-    loadMeta();
-    if (!isNew) loadOrder();
-  }, [orderId]);
-
   async function loadMeta() {
     const allCustomers: Customer[] = [];
     let from = 0;
@@ -250,7 +245,7 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
     setCompanyConfig(cfg);
   }
 
-  async function loadOrder() {
+  const loadOrder = useCallback(async () => {
     setLoading(true);
     const { data: o } = await supabase
       .from('service_orders')
@@ -303,7 +298,12 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
     }
 
     setLoading(false);
-  }
+  }, [orderId]);
+
+  useEffect(() => {
+    loadMeta();
+    if (!isNew) loadOrder();
+  }, [isNew, loadOrder]);
 
   async function handleOpenQRModal() {
     if (!order.equipment_id && (order.equip_type || order.equip_brand || order.equip_model || order.equip_serial)) {

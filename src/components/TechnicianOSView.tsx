@@ -1,6 +1,6 @@
 import { printHtml } from '../utils/print';
 import { compressImageFile } from '../utils/imageCompressor';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Wrench, LogOut, Loader2, ChevronLeft, Clock, CheckCircle2,
   AlertTriangle, Camera, X, Save, FileText, Package, ArrowRight, History,
@@ -404,9 +404,7 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }
   const [exportingPDF, setExportingPDF] = useState(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => { loadDetail(); }, [order.id]);
-
-  async function loadDetail() {
+  const loadDetail = useCallback(async () => {
     setLoading(true);
     const [{ data: pData }, { data: aData }, { data: hData }] = await Promise.all([
       supabase.from('service_order_parts').select('*').eq('service_order_id', order.id),
@@ -417,7 +415,9 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }
     setAttachments((aData as unknown as Attachment[]) ?? []);
     setStageHistory((hData as unknown as StageHistoryEntry[]) ?? []);
     setLoading(false);
-  }
+  }, [order.id]);
+
+  useEffect(() => { loadDetail(); }, [loadDetail]);
 
   async function saveDiagnosis() {
     if (!diagnosis.trim()) return;

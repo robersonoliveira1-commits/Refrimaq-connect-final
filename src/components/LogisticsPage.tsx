@@ -202,7 +202,7 @@ export default function LogisticsPage({ onMenuClick, refresh }: LogisticsPagePro
   );
 
   const currentRoute = useMemo(() => routes.find(r => r.day_index === activeDay), [routes, activeDay]);
-  const currentStops = currentRoute?.stops ?? [];
+  const currentStops = useMemo(() => currentRoute?.stops ?? [], [currentRoute]);
   const pendingCount = currentStops.filter(s => !s.visited).length;
   const visitedCount = currentStops.filter(s => s.visited).length;
   const gmapsUrl = useMemo(() => buildGoogleMapsUrl(currentStops), [currentStops]);
@@ -297,7 +297,7 @@ export default function LogisticsPage({ onMenuClick, refresh }: LogisticsPagePro
   }
 
   // ── Ensure route exists for active day ───────────────────────────────────
-  async function ensureRoute(): Promise<RouteData> {
+  const ensureRoute = useCallback(async (): Promise<RouteData> => {
     if (currentRoute) return currentRoute;
     const name = DAY_FULL[activeDay - 1];
     const { data, error } = await supabase
@@ -309,7 +309,7 @@ export default function LogisticsPage({ onMenuClick, refresh }: LogisticsPagePro
     const newRoute: RouteData = { id: data.id, name: data.name, day_index: data.day_index, stops: [] };
     setRoutes(prev => [...prev, newRoute]);
     return newRoute;
-  }
+  }, [currentRoute, activeDay]);
 
   // ── Add single customer ────────────────────────────────────────────────
   const addOneToRoute = useCallback(async (customer: Customer) => {
@@ -325,7 +325,7 @@ export default function LogisticsPage({ onMenuClick, refresh }: LogisticsPagePro
     const updatedStops = [...route.stops, newStop];
     setRoutes(prev => prev.map(r => r.id === route.id ? { ...r, stops: updatedStops } : r));
     await persistStops(route.id, updatedStops);
-  }, [currentRoute, activeDay]);
+  }, [ensureRoute]);
 
   // ── Add selected (mass) ────────────────────────────────────────────────
   const addSelectedToRoute = useCallback(async () => {
@@ -346,7 +346,7 @@ export default function LogisticsPage({ onMenuClick, refresh }: LogisticsPagePro
     setRoutes(prev => prev.map(r => r.id === route.id ? { ...r, stops: updatedStops } : r));
     setCheckedIds(new Set());
     await persistStops(route.id, updatedStops);
-  }, [currentRoute, checkedIds, allCustomers, activeDay]);
+  }, [ensureRoute, checkedIds, allCustomers]);
 
   // ── Remove from route ──────────────────────────────────────────────────
   const removeFromRoute = useCallback(async (stopId: string) => {

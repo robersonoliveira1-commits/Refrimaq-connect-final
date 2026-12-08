@@ -23,9 +23,11 @@ AS $$
 BEGIN
   IF NEW.status IS NOT NULL AND NEW.status NOT IN (
     'Triagem',
+    'Em Diagnóstico',
     'Aguardando Orçamento',
     'Aguardando Aprovação',
     'Aguardando Peça',
+    'Aguardando Peças',
     'Em Manutenção',
     'Pronto',
     'Aguardando Conferência',

@@ -549,44 +549,69 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
     setSaving(true);
     const equipmentId = await syncEquipmentRecord();
     const { laborCost } = calculateOrderFinancials(parts, order.labor_cost, false);
+
+    // Normalize status_financeiro to valid lowercase enum to satisfy DB trigger
+    const rawFinStatus = (order.status_financeiro ?? '').toString().trim().toLowerCase();
+    const normalizedFinStatus = ['pendente', 'pago', 'atrasado', 'cancelada'].includes(rawFinStatus)
+      ? rawFinStatus
+      : 'pendente';
+
+    const { id: _omitId, order_number: _omitOrderNum, created_at: _omitCreatedAt, ...editableOrderFields } =
+      order as Partial<ServiceOrder> & { created_at?: string };
+    void _omitId;
+    void _omitOrderNum;
+    void _omitCreatedAt;
+
     const orderToSave = {
-      ...order,
+      ...editableOrderFields,
       equipment_id: equipmentId,
       labor_cost: laborCost,
+      status_financeiro: normalizedFinStatus,
       updated_at: new Date().toISOString(),
     };
 
     if (isNew) {
-      const { data } = await supabase
+      const { data, error: insertErr } = await supabase
         .from('service_orders')
         .insert({ ...orderToSave })
         .select()
         .single();
-      if (data) {
-        const newId = (data as ServiceOrder).id;
-        for (const part of parts) {
-          await supabase.from('service_order_parts').insert({
-            product_id: part.product_id,
-            part_name: part.part_name,
-            quantity: part.quantity,
-            unit_price: part.unit_price,
-            service_order_id: newId,
-          });
-        }
-        await logOsStageTransition({
-          orderId: newId,
-          fromStatus: '',
-          toStatus: orderToSave.status || 'Triagem',
-          userName: operatorName,
-          userId: profile?.id,
-          notes: 'OS aberta no painel administrativo',
-        });
+      if (insertErr || !data) {
         setSaving(false);
-        onBack();
+        alert(`Erro ao criar a Ordem de Serviço: ${insertErr?.message || 'falha inesperada'}`);
         return;
       }
+      const newId = (data as ServiceOrder).id;
+      for (const part of parts) {
+        await supabase.from('service_order_parts').insert({
+          product_id: part.product_id,
+          part_name: part.part_name,
+          quantity: part.quantity,
+          unit_price: part.unit_price,
+          service_order_id: newId,
+        });
+      }
+      await logOsStageTransition({
+        orderId: newId,
+        fromStatus: '',
+        toStatus: orderToSave.status || 'Triagem',
+        userName: operatorName,
+        userId: profile?.id,
+        notes: 'OS aberta no painel administrativo',
+      });
+      setSaving(false);
+      onBack();
+      return;
     } else {
-      await supabase.from('service_orders').update(orderToSave).eq('id', orderId);
+      const { error: updateErr } = await supabase
+        .from('service_orders')
+        .update(orderToSave)
+        .eq('id', orderId);
+      if (updateErr) {
+        setSaving(false);
+        alert(`Erro ao salvar a Ordem de Serviço: ${updateErr.message}`);
+        return;
+      }
       await persistPartsForOrder(orderId);
       if (order.status && order.status !== loadedStatus) {
         await logOsStageTransition({

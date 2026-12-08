@@ -149,13 +149,30 @@ export default function TechnicianOSView({ embedded }: TechnicianOSViewProps = {
     setView('detail');
   }
 
-  function handleStatusChanged(orderId: string, newStatus: string) {
-    setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: newStatus } : o));
-    if (selectedOrder?.id === orderId) setSelectedOrder(o => o ? { ...o, status: newStatus } : o);
+  function handleStatusChanged(orderId: string, newStatus: string, newDiagnosis?: string) {
+    setOrders(prev =>
+      prev.map(o =>
+        o.id === orderId
+          ? { ...o, status: newStatus, ...(newDiagnosis !== undefined ? { diagnosis: newDiagnosis } : {}) }
+          : o
+      )
+    );
+    if (selectedOrder?.id === orderId) {
+      setSelectedOrder(o =>
+        o ? { ...o, status: newStatus, ...(newDiagnosis !== undefined ? { diagnosis: newDiagnosis } : {}) } : o
+      );
+    }
     // If order is now Aguardando Conferência / Concluída / Cancelada, remove from tech queue and go back
     if (['Aguardando Conferência', 'Concluída', 'Cancelada'].includes(newStatus)) {
       setOrders(prev => prev.filter(o => o.id !== orderId));
       setView('list');
+    }
+  }
+
+  function handleDiagnosisSaved(orderId: string, newDiagnosis: string) {
+    setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, diagnosis: newDiagnosis } : o)));
+    if (selectedOrder?.id === orderId) {
+      setSelectedOrder(o => (o ? { ...o, diagnosis: newDiagnosis } : o));
     }
   }
 
@@ -187,6 +204,7 @@ export default function TechnicianOSView({ embedded }: TechnicianOSViewProps = {
         companyConfig={companyConfig}
         onBack={() => setView('list')}
         onStatusChanged={handleStatusChanged}
+        onDiagnosisSaved={handleDiagnosisSaved}
         online={online}
         embedded={embedded}
       />
@@ -382,12 +400,13 @@ interface DetailProps {
   profile: import('../lib/auth').UserProfile | null;
   companyConfig: CompanyConfig;
   onBack: () => void;
-  onStatusChanged: (id: string, status: string) => void;
+  onStatusChanged: (id: string, status: string, diagnosis?: string) => void;
+  onDiagnosisSaved: (id: string, diagnosis: string) => void;
   online: boolean;
   embedded?: boolean;
 }
 
-function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }: DetailProps) {
+function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged, onDiagnosisSaved }: DetailProps) {
   const [parts, setParts] = useState<OSPart[]>([]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [stageHistory, setStageHistory] = useState<StageHistoryEntry[]>([]);
@@ -428,10 +447,19 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }
   useEffect(() => { loadDetail(); }, [loadDetail]);
 
   async function saveDiagnosis() {
-    if (!diagnosis.trim()) return;
+    const trimmed = diagnosis.trim();
+    if (!trimmed) return;
     setSavingDiag(true);
-    await supabase.from('service_orders').update({ diagnosis, updated_at: new Date().toISOString() }).eq('id', order.id);
+    const { error } = await supabase
+      .from('service_orders')
+      .update({ diagnosis: trimmed, updated_at: new Date().toISOString() })
+      .eq('id', order.id);
     setSavingDiag(false);
+    if (error) {
+      alert(`Erro ao salvar diagnóstico: ${error.message}`);
+      return;
+    }
+    onDiagnosisSaved(order.id, trimmed);
     setDiagSaved(true);
     setTimeout(() => setDiagSaved(false), 2000);
   }
@@ -439,6 +467,7 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }
   async function advanceStage(toStatus: string) {
     const isTechnicalFinish = toStatus === 'Aguardando Conferência';
     const trimmedDiagnosis = diagnosis.trim();
+    const trimmedNote = advanceNote.trim();
 
     if (isTechnicalFinish && trimmedDiagnosis.length < 5) {
       return;
@@ -446,12 +475,15 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }
 
     setAdvancingTo(toStatus);
     const now = new Date().toISOString();
-    const noteText = advanceNote || (isTechnicalFinish ? 'Serviço técnico finalizado — enviado para conferência administrativa' : '');
+    const effectiveDiagnosis = trimmedDiagnosis || trimmedNote || null;
+    const noteText =
+      trimmedNote ||
+      (isTechnicalFinish ? 'Serviço técnico finalizado — enviado para conferência administrativa' : '');
 
     const { error: rpcErr } = await supabase.rpc('rpc_advance_os_stage', {
       p_order_id: order.id,
       p_next_status: toStatus,
-      p_diagnosis: trimmedDiagnosis || null,
+      p_diagnosis: effectiveDiagnosis,
       p_notes: noteText,
     });
 
@@ -461,10 +493,13 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }
       return;
     }
 
+    if (effectiveDiagnosis) {
+      setDiagnosis(effectiveDiagnosis);
+    }
     setAdvancingTo(null);
     setShowAdvanceModal(null);
     setAdvanceNote('');
-    onStatusChanged(order.id, toStatus);
+    onStatusChanged(order.id, toStatus, effectiveDiagnosis ?? undefined);
     setStageHistory(h => [{
       id: now,
       from_status: order.status,

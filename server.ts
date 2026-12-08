@@ -5,6 +5,7 @@ import cors from "cors";
 import { createClient } from "@supabase/supabase-js";
 
 const DEFAULT_ALLOWED_ORIGINS = [
+  "https://refrimaq-connect.onrender.com",
   "https://refrimaqconnect.com.br",
   "https://www.refrimaqconnect.com.br",
   "https://refrimaq-connect-final.vercel.app",
@@ -17,9 +18,11 @@ const DEFAULT_ALLOWED_ORIGINS = [
 ];
 
 function getAllowedOrigins(): Set<string> {
-  const fromEnv = (process.env.ALLOWED_ORIGINS || "")
-    .split(",")
-    .map((o) => o.trim())
+  const fromEnv = [
+    ...(process.env.ALLOWED_ORIGINS || "").split(","),
+    process.env.RENDER_EXTERNAL_URL || "",
+  ]
+    .map((o) => o.trim().replace(/\/+$/, ""))
     .filter(Boolean);
   return new Set([...DEFAULT_ALLOWED_ORIGINS, ...fromEnv]);
 }
@@ -66,13 +69,15 @@ async function startServer() {
     next();
   });
 
+  // Apply strict CORS only to /api endpoints (never block static assets or same-origin requests)
   app.use(
+    "/api",
     cors({
       origin: (origin, callback) => {
-        if (!origin || allowedOrigins.has(origin)) {
+        if (!origin || allowedOrigins.has(origin.replace(/\/+$/, ""))) {
           return callback(null, true);
         }
-        return callback(new Error("Origin not allowed by CORS"));
+        return callback(null, false);
       },
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Content-Type", "Authorization"],

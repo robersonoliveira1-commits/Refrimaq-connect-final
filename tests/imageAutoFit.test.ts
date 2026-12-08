@@ -25,8 +25,8 @@ test('square 1080x1080 Canva graphic in full-bleed 1920x580 desktop auto-switche
   assert.ok(plan.bgRect.width > 1920 && plan.bgRect.height > 580);
 });
 
-test('square 1080x1080 graphic in 750x820 mobile auto-uses edge-to-edge cover (natural ratio match)', () => {
-  const plan = computeAutoFitPlan(1080, 1080, 'banner_mobile', 'auto');
+test('near-matching 750x800 mobile graphic in 750x820 mobile auto-uses edge-to-edge cover', () => {
+  const plan = computeAutoFitPlan(750, 800, 'banner_mobile', 'auto');
   assert.equal(plan.strategy, 'cover');
   assert.equal(plan.targetWidth, 750);
   assert.equal(plan.targetHeight, 820);

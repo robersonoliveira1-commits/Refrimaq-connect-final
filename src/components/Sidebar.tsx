@@ -1,5 +1,6 @@
 import { LayoutDashboard, Users, BarChart3, Calendar, X, Map, UsersRound, LogOut, Database, Wrench, Banknote, Settings, Boxes, ShoppingCart, Globe } from 'lucide-react';
 import { useAuth } from '../lib/auth';
+import { APP_RELEASE_INFO } from '../lib/appVersion';
 
 type Page = 'dashboard' | 'customers' | 'schedule' | 'reports' | 'logistics' | 'team' | 'backup' | 'workshop' | 'sales' | 'finance' | 'config' | 'parts' | 'site-catalog';
 
@@ -92,7 +93,15 @@ export default function Sidebar({ currentPage, onNavigate, mobileOpen, onMobileC
             <LogOut size={18} />
             Sair
           </button>
-          <p className="text-slate-500 text-xs px-2">Refrimaq Connect v1.0</p>
+          <div className="px-2 pt-1 space-y-0.5 border-t border-slate-800/80">
+            <p className="text-slate-300 text-xs font-medium">{APP_RELEASE_INFO.label}</p>
+            <p
+              className="text-slate-400 text-[11px] font-mono tracking-tight"
+              title={`Versão ${APP_RELEASE_INFO.version} (${APP_RELEASE_INFO.publishSummary})`}
+            >
+              {APP_RELEASE_INFO.publishSummary}
+            </p>
+          </div>
         </div>
       </aside>
     </>

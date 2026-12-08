@@ -29,7 +29,7 @@ import { Customer } from './lib/types';
 type Page = 'dashboard' | 'customers' | 'schedule' | 'reports' | 'logistics' | 'team' | 'backup' | 'workshop' | 'finance' | 'sales' | 'config' | 'parts' | 'site-catalog';
 
 function AppContent() {
-  const { user, profile, loading } = useAuth();
+  const { user, profile, loading, signOut } = useAuth();
 
   if (loading) {
     return (
@@ -47,9 +47,48 @@ function AppContent() {
 
   if (!user) return <LoginPage />;
 
-  if (profile?.role === 'technician' || profile?.role === 'comercial') return <TechnicianApp />;
+  if (!profile || profile.active === false) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-4 shadow-sm">
+          <h2 className="text-lg font-bold text-slate-900">Acesso Bloqueado</h2>
+          <p className="text-sm text-slate-600">
+            Sua conta está inativa ou sem perfil autorizado. Entre em contato com o administrador do Refrimaq Connect.
+          </p>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-medium hover:bg-slate-800"
+          >
+            Sair
+          </button>
+        </div>
+      </div>
+    );
+  }
 
-  return <AdminApp />;
+  if (profile.role === 'technician' || profile.role === 'comercial') return <TechnicianApp />;
+
+  if (profile.role === 'admin') return <AdminApp />;
+
+  // Fail-closed: papel desconhecido nunca cai no AdminApp
+  return (
+    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+      <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-4 shadow-sm">
+        <h2 className="text-lg font-bold text-slate-900">Permissão não reconhecida</h2>
+        <p className="text-sm text-slate-600">
+          Seu usuário não possui um perfil válido atribuído. Solicite liberação ao administrador.
+        </p>
+        <button
+          type="button"
+          onClick={() => void signOut()}
+          className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-medium hover:bg-slate-800"
+        >
+          Sair
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function TechnicianApp() {

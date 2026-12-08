@@ -7,11 +7,11 @@ import {
   QrCode, RotateCcw, ShieldAlert, ClipboardCheck, ArrowRight, User, Clock,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { resolveStorageSignedUrl } from '../lib/storageSignedUrl';
 import { useAuth } from '../lib/auth';
 import { formatDateTime } from '../lib/types';
 import { fetchCompanyConfig, CompanyConfig, EMPTY_CONFIG } from '../lib/companyConfig';
 import {
-  applyOrderStockDeductions,
   calculateOrderFinancials,
   logFinancialAudit,
   logOsStageTransition,
@@ -290,7 +290,14 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
 
     setParts(loadedParts);
     setHistory((h as unknown as HistoryContact[]) ?? []);
-    setAttachments((att as unknown as Attachment[]) ?? []);
+    const rawAttachments = (att as unknown as Attachment[]) ?? [];
+    const signedAttachments = await Promise.all(
+      rawAttachments.map(async (item) => ({
+        ...item,
+        photo_url: await resolveStorageSignedUrl(item.photo_url, 'service-order-attachments'),
+      }))
+    );
+    setAttachments(signedAttachments);
     setStageHistory((stHist as unknown as StageHistoryEntry[]) ?? []);
     setOrderBoletos((boletosData as unknown as OrderBoleto[]) ?? []);
     if (freshStock) {
@@ -611,24 +618,30 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
 
       await persistPartsForOrder(orderId);
 
-      // Persist all edited OS fields + operational conclusion timestamps and recalculated labor_cost
-      await supabase.from('service_orders').update({
+      // Persist edited OS metadata while keeping current status so rpc_finalize_os
+      // validates 'Aguardando Conferência' and executes atomic stock deduction FOR UPDATE
+      const { error: prepErr } = await supabase.from('service_orders').update({
         ...order,
         equipment_id: equipmentId,
-        status: 'Concluída',
+        status: loadedStatus,
         labor_cost: financials.laborCost,
-        data_conclusao: order.data_conclusao || now,
         status_financeiro: isAlreadyPaid ? 'pago' : 'pendente',
         updated_at: now,
       }).eq('id', orderId);
 
-      // Idempotent stock reconciliation (applies only delta vs previous deductions, records service_order_id)
-      await applyOrderStockDeductions({
-        orderId,
-        orderNumber: order.order_number ?? 0,
-        parts,
-        responsible: operatorName,
+      if (prepErr) {
+        throw new Error(prepErr.message);
+      }
+
+      // Atomic DB RPC: validates active admin, checks 'Aguardando Conferência',
+      // locks & deducts stock FOR UPDATE, sets status='Concluída' + history + audit
+      const { error: rpcFinalizeErr } = await supabase.rpc('rpc_finalize_os', {
+        p_order_id: orderId,
       });
+
+      if (rpcFinalizeErr) {
+        throw new Error(rpcFinalizeErr.message);
+      }
 
       // Synchronize unpaid boletos if OS total changed
       const unpaidBoletos = orderBoletos.filter(b => b.status !== 'pago');
@@ -701,7 +714,8 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
       await loadOrder();
     } catch (err) {
       console.error(err);
-      alert('Erro ao concluir a Ordem de Serviço.');
+      const msg = err instanceof Error ? err.message : 'Erro ao concluir a Ordem de Serviço.';
+      alert(msg);
     } finally {
       setFinalizing(false);
     }
@@ -718,33 +732,21 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
     setReopening(true);
     try {
       const now = new Date().toISOString();
-      const orderNumPadded = String(order.order_number ?? 0).padStart(4, '0');
       const previousFinancials = calculateOrderFinancials(parts, order.labor_cost, true);
 
-      // Safely reverse ONLY stock that was actually deducted by this OS
-      const stockReversedCount = await reverseOrderStockDeductions({
-        orderId,
-        orderNumber: order.order_number ?? 0,
-        responsible: operatorName,
-        reason: reversePayment
-          ? `Estorno por reversão de pagamento e reabertura da OS #${orderNumPadded}`
-          : `Estorno por reabertura administrativa da OS #${orderNumPadded}`,
-      });
-
-      const updatePayload: Record<string, unknown> = {
-        status: 'Aguardando Conferência',
-        updated_at: now,
-      };
-      if (reversePayment) {
-        updatePayload.status_financeiro = 'pendente';
-        updatePayload.paid_at = null;
-      }
-
-      await supabase.from('service_orders').update(updatePayload).eq('id', orderId);
-
-      // If payment was reversed, revert paid boletos back to emitido
+      // If payment was reversed, revert payment flags and paid boletos BEFORE calling rpc_reopen_os
       let reversedBoletosCount = 0;
       if (reversePayment) {
+        const { error: revPayErr } = await supabase
+          .from('service_orders')
+          .update({
+            status_financeiro: 'pendente',
+            paid_at: null,
+            updated_at: now,
+          })
+          .eq('id', orderId);
+        if (revPayErr) throw new Error(revPayErr.message);
+
         const paidBoletos = orderBoletos.filter(b => b.status === 'pago');
         for (const boleto of paidBoletos) {
           const noteSuffix = `[Estorno administrativo por ${operatorName} em ${new Date().toLocaleDateString('pt-BR')}: ${trimmedReason}]`;
@@ -757,35 +759,38 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
         }
       }
 
-      await logOsStageTransition({
-        orderId,
-        fromStatus: order.status || 'Concluída',
-        toStatus: 'Aguardando Conferência',
-        userName: operatorName,
-        userId: profile?.id,
-        notes: reversePayment
+      // Atomic DB RPC: validates active admin, blocks paid OS, reverses net deducted stock FOR UPDATE,
+      // sets status='Aguardando Conferência', logs os_stage_history & financial_audit_logs
+      const { error: rpcReopenErr } = await supabase.rpc('rpc_reopen_os', {
+        p_order_id: orderId,
+        p_reason: reversePayment
           ? `[ESTORNO DE PAGAMENTO + REABERTURA] ${trimmedReason}`
-          : `[REABERTURA ADMINISTRATIVA] ${trimmedReason}`,
+          : trimmedReason,
       });
 
-      await logFinancialAudit({
-        actionType: 'update',
-        tableName: 'service_orders',
-        recordId: orderId,
-        userName: operatorName,
-        changes: {
-          action: reversePayment ? 'reverse_payment_and_reopen_os' : 'reopen_os_for_adjustment',
-          reason: trimmedReason,
-          previous_status: order.status,
-          new_status: 'Aguardando Conferência',
-          previous_status_financeiro: order.status_financeiro ?? 'pendente',
-          previous_paid_at: order.paid_at ?? null,
-          previous_payment_method: order.payment_method ?? null,
-          previous_total: previousFinancials.grandTotal,
-          stock_products_reversed: stockReversedCount,
-          boletos_reverted: reversedBoletosCount,
-        },
-      });
+      if (rpcReopenErr) {
+        throw new Error(rpcReopenErr.message);
+      }
+
+      if (reversePayment) {
+        await logFinancialAudit({
+          actionType: 'update',
+          tableName: 'service_orders',
+          recordId: orderId,
+          userName: operatorName,
+          changes: {
+            action: 'reverse_payment_and_reopen_os',
+            reason: trimmedReason,
+            previous_status: order.status,
+            new_status: 'Aguardando Conferência',
+            previous_status_financeiro: order.status_financeiro ?? 'pendente',
+            previous_paid_at: order.paid_at ?? null,
+            previous_payment_method: order.payment_method ?? null,
+            previous_total: previousFinancials.grandTotal,
+            boletos_reverted: reversedBoletosCount,
+          },
+        });
+      }
 
       setReopenModalMode(null);
       setReopenReason('');
@@ -800,7 +805,7 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
       });
     } catch (err) {
       console.error(err);
-      alert('Erro ao reabrir a Ordem de Serviço.');
+      alert(err instanceof Error ? err.message : 'Erro ao reabrir a Ordem de Serviço.');
     } finally {
       setReopening(false);
     }
@@ -901,7 +906,11 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
           .insert({ service_order_id: orderId, photo_url: urlData.publicUrl })
           .select('id,photo_url')
           .single();
-        if (att) setAttachments(a => [...a, att as unknown as Attachment]);
+        if (att) {
+          const typedAtt = att as unknown as Attachment;
+          const signedUrl = await resolveStorageSignedUrl(typedAtt.photo_url, 'service-order-attachments');
+          setAttachments(a => [...a, { ...typedAtt, photo_url: signedUrl }]);
+        }
       }
     } catch (err) {
       console.error('Erro na compressao/upload da foto:', err);

@@ -7,6 +7,7 @@ import {
   MapPin, User, Wifi, WifiOff, Plus, Trash2, Shield, RefreshCw, Download, Search,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { resolveStorageSignedUrl } from '../lib/storageSignedUrl';
 import { useAuth } from '../lib/auth';
 import { fetchCompanyConfig, CompanyConfig, EMPTY_CONFIG } from '../lib/companyConfig';
 
@@ -412,7 +413,14 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }
       supabase.from('os_stage_history').select('*').eq('service_order_id', order.id).order('created_at', { ascending: false }),
     ]);
     setParts((pData as unknown as OSPart[]) ?? []);
-    setAttachments((aData as unknown as Attachment[]) ?? []);
+    const rawAttachments = (aData as unknown as Attachment[]) ?? [];
+    const signedAttachments = await Promise.all(
+      rawAttachments.map(async (att) => ({
+        ...att,
+        photo_url: await resolveStorageSignedUrl(att.photo_url, 'service-order-attachments'),
+      }))
+    );
+    setAttachments(signedAttachments);
     setStageHistory((hData as unknown as StageHistoryEntry[]) ?? []);
     setLoading(false);
   }, [order.id]);
@@ -438,20 +446,21 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }
 
     setAdvancingTo(toStatus);
     const now = new Date().toISOString();
-    const updatePayload: Record<string, unknown> = { status: toStatus, updated_at: now };
-    if (trimmedDiagnosis) {
-      updatePayload.diagnosis = trimmedDiagnosis;
+    const noteText = advanceNote || (isTechnicalFinish ? 'Serviço técnico finalizado — enviado para conferência administrativa' : '');
+
+    const { error: rpcErr } = await supabase.rpc('rpc_advance_os_stage', {
+      p_order_id: order.id,
+      p_next_status: toStatus,
+      p_diagnosis: trimmedDiagnosis || null,
+      p_notes: noteText,
+    });
+
+    if (rpcErr) {
+      setAdvancingTo(null);
+      alert(rpcErr.message || 'Não foi possível avançar a etapa da OS.');
+      return;
     }
 
-    await supabase.from('service_orders').update(updatePayload).eq('id', order.id);
-    await supabase.from('os_stage_history').insert({
-      service_order_id: order.id,
-      from_status: order.status,
-      to_status: toStatus,
-      changed_by_name: profile?.full_name ?? 'Técnico',
-      changed_by_id: profile?.id ?? null,
-      notes: advanceNote || (isTechnicalFinish ? 'Serviço técnico finalizado — enviado para conferência administrativa' : ''),
-    });
     setAdvancingTo(null);
     setShowAdvanceModal(null);
     setAdvanceNote('');
@@ -461,7 +470,7 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }
       from_status: order.status,
       to_status: toStatus,
       changed_by_name: profile?.full_name ?? 'Técnico',
-      notes: advanceNote,
+      notes: noteText,
       created_at: now,
     }, ...h]);
   }
@@ -477,7 +486,11 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged }
         const { data: att } = await supabase.from('service_order_attachments').insert({
           service_order_id: order.id, photo_url: urlData.publicUrl,
         }).select().single();
-        if (att) setAttachments(a => [...a, att as unknown as Attachment]);
+        if (att) {
+          const typedAtt = att as unknown as Attachment;
+          const signedUrl = await resolveStorageSignedUrl(typedAtt.photo_url, 'service-order-attachments');
+          setAttachments(a => [...a, { ...typedAtt, photo_url: signedUrl }]);
+        }
       } else {
         alert('Erro ao enviar foto: ' + error.message);
       }

@@ -11,8 +11,6 @@ import {
   Upload,
   Download,
   Loader2,
-  Copy,
-  Check,
   Database,
   AlertTriangle,
   X,
@@ -29,8 +27,6 @@ import SiteBannersTab from './SiteBannersTab';
 import {
   MAX_SITE_PRODUCT_IMAGES,
   SITE_CATEGORIES,
-  SITE_PRODUCTS_ADD_ITEM_CODE_SQL,
-  SITE_PRODUCTS_SETUP_SQL,
   SiteCategoryId,
   SiteProductRow,
   buildSiteCatalogCsv,
@@ -116,9 +112,7 @@ export default function SiteCatalogPage({
   const [loading, setLoading] = useState(true);
   const [missingTable, setMissingTable] = useState(false);
   const [missingItemCodeCol, setMissingItemCodeCol] = useState(false);
-  const [copiedCodeSql, setCopiedCodeSql] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [copiedSql, setCopiedSql] = useState(false);
 
   // Seed import state
   const [seeding, setSeeding] = useState(false);
@@ -182,26 +176,6 @@ export default function SiteCatalogPage({
     setItems(res.items);
     setBrokenThumbIds(new Set());
     setLoading(false);
-  }
-
-  async function handleCopyItemCodeSql() {
-    try {
-      await navigator.clipboard.writeText(SITE_PRODUCTS_ADD_ITEM_CODE_SQL);
-      setCopiedCodeSql(true);
-      setTimeout(() => setCopiedCodeSql(false), 2500);
-    } catch {
-      setErrorMsg('Não foi possível copiar automaticamente o SQL da coluna item_code.');
-    }
-  }
-
-  async function handleCopySql() {
-    try {
-      await navigator.clipboard.writeText(SITE_PRODUCTS_SETUP_SQL);
-      setCopiedSql(true);
-      setTimeout(() => setCopiedSql(false), 2500);
-    } catch {
-      setErrorMsg('Não foi possível copiar automaticamente. Selecione o SQL abaixo e copie manualmente.');
-    }
   }
 
   async function handleSeedInitialCatalog() {
@@ -593,20 +567,12 @@ export default function SiteCatalogPage({
         {!missingTable && missingItemCodeCol && items.length > 0 && (
           <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
             <span>
-              <strong>Modo compatibilidade ativo para Código do Item:</strong> os códigos já estão sendo salvos normalmente, mas você pode adicionar a coluna dedicada <code className="font-mono bg-amber-100 px-1 rounded">item_code</code> no Supabase SQL Editor.
+              <strong>Modo compatibilidade ativo para Código do Item:</strong> os códigos estão sendo salvos normalmente. Aplique a migration oficial <code className="font-mono bg-amber-100 px-1 rounded">20261120010000_add_item_code_to_site_products.sql</code> no Supabase para ativar a coluna dedicada.
             </span>
-            <button
-              type="button"
-              onClick={handleCopyItemCodeSql}
-              className="inline-flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0"
-            >
-              {copiedCodeSql ? <Check size={13} /> : <Copy size={13} />}
-              {copiedCodeSql ? 'SQL Copiado!' : 'Copiar SQL (item_code)'}
-            </button>
           </div>
         )}
 
-        {/* Guided setup when site_products table has not been created in Supabase yet */}
+        {/* Guided notice when site_products table has not been created in Supabase yet */}
         {missingTable ? (
           <div className="bg-white border border-amber-200 rounded-2xl p-6 max-w-3xl mx-auto space-y-4 shadow-sm">
             <div className="flex items-start gap-3">
@@ -615,26 +581,15 @@ export default function SiteCatalogPage({
               </div>
               <div>
                 <h2 className="text-base font-bold text-slate-800">
-                  Ativar tabela <code className="font-mono text-amber-700">site_products</code> no Supabase
+                  Tabela <code className="font-mono text-amber-700">site_products</code> não localizada no Supabase
                 </h2>
                 <p className="text-sm text-slate-600 mt-1">
-                  Para editar o catálogo do novo site direto pelo Refrimaq Connect, execute o SQL abaixo uma única vez no <strong>SQL Editor</strong> do seu projeto Supabase e depois clique em <strong>Verificar novamente</strong>.
+                  Solicite ao administrador a aplicação das migrations oficiais de <code className="font-mono text-xs bg-slate-100 px-1 rounded">supabase/migrations/</code> (com RLS endurecido) e depois clique em <strong>Verificar novamente</strong>.
                 </p>
               </div>
             </div>
 
-            <div className="relative bg-slate-900 text-slate-100 rounded-xl p-4 text-xs font-mono overflow-x-auto max-h-64">
-              <pre>{SITE_PRODUCTS_SETUP_SQL}</pre>
-            </div>
-
             <div className="flex flex-wrap items-center gap-3">
-              <button
-                onClick={handleCopySql}
-                className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-              >
-                {copiedSql ? <Check size={15} /> : <Copy size={15} />}
-                {copiedSql ? 'SQL Copiado!' : 'Copiar SQL'}
-              </button>
               <button
                 onClick={loadCatalog}
                 className="flex items-center gap-1.5 border border-slate-200 hover:bg-slate-50 text-slate-700 px-4 py-2 rounded-lg text-sm font-medium transition-colors"

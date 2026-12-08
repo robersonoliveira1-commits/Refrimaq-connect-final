@@ -11,8 +11,6 @@ import {
   ExternalLink,
   Trash2,
   Database,
-  Copy,
-  Check,
   Loader2,
   MapPin,
   Phone,
@@ -26,11 +24,9 @@ import {
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../lib/auth';
-import { logOsStageTransition } from '../lib/osStockSync';
 import { formatLocalDateTime, getLocalTodayFileStamp } from '../lib/customersEngine';
 import {
   CustomerLookupRecord,
-  SERVICE_REQUESTS_SETUP_SQL,
   SITE_VISIT_ACTIVITY_LABELS,
   SITE_VISIT_STATUS_META,
   SITE_VISIT_URGENCY_META,
@@ -82,7 +78,6 @@ export default function SiteVisitsTab({
   const [visits, setVisits] = useState<SiteVisitRequestRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [missingTable, setMissingTable] = useState(false);
-  const [copiedSql, setCopiedSql] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
 
@@ -139,16 +134,6 @@ export default function SiteVisitsTab({
       }),
     [visits, search, activityFilter, statusFilter]
   );
-
-  async function handleCopySql() {
-    try {
-      await navigator.clipboard.writeText(SERVICE_REQUESTS_SETUP_SQL);
-      setCopiedSql(true);
-      setTimeout(() => setCopiedSql(false), 2500);
-    } catch {
-      setErrorMsg('Não foi possível copiar automaticamente. Selecione o bloco SQL manualmente.');
-    }
-  }
 
   async function handleStatusChange(visit: SiteVisitRequestRow, nextStatus: SiteVisitStatus) {
     setUpdatingId(visit.id);
@@ -263,60 +248,35 @@ export default function SiteVisitsTab({
         customerId = (createdCust as { id: string }).id;
       }
 
-      // 3. Create OS in Workshop strictly in initial stage 'Triagem'
+      // 3. Atomic 1:1 conversion via transactional DB RPC (locks service_requests row FOR UPDATE)
       const equip = extractEquipmentFromVisit(visit);
       const operatorName = profile?.full_name || user?.email || 'Admin';
-      const nowIso = new Date().toISOString();
 
-      const { data: createdOs, error: osErr } = await supabase
-        .from('service_orders')
-        .insert({
-          customer_id: customerId,
-          visit_type: mapActivityToOsVisitType(visit.activity_type),
-          priority: mapUrgencyToOsPriority(visit.urgency),
-          status: 'Triagem',
-          diagnosis: buildOsDiagnosisFromVisit(visit),
-          labor_cost: 0,
-          created_by: operatorName,
-          equip_type: equip.equip_type,
-          equip_brand: equip.equip_brand,
-          equip_model: '',
-          equip_serial: '',
-          equip_gas: '',
-          equip_voltage: equip.equip_voltage,
-          equip_accessories: '',
-          equip_condition: '',
-          is_rework: false,
-          updated_at: nowIso,
-        })
-        .select('id, order_number')
-        .single();
-
-      if (osErr || !createdOs) {
-        throw new Error(osErr?.message || 'Não foi possível abrir a OS na Oficina.');
-      }
-
-      const newOrderId = (createdOs as { id: string; order_number?: number }).id;
-
-      await logOsStageTransition({
-        orderId: newOrderId,
-        fromStatus: '',
-        toStatus: 'Triagem',
-        userName: operatorName,
-        userId: profile?.id,
-        notes: `OS gerada a partir de agendamento no site (${visit.protocol_code})`,
+      const { data: rpcOrderId, error: rpcErr } = await supabase.rpc('rpc_convert_site_visit_to_os', {
+        p_request_id: visit.id,
+        p_customer_id: customerId,
+        p_visit_type: mapActivityToOsVisitType(visit.activity_type),
+        p_diagnosis: buildOsDiagnosisFromVisit(visit),
+        p_equipment_type: equip.equip_type,
+        p_equipment_brand: equip.equip_brand,
+        p_equipment_model: '',
       });
 
-      // 4. Link service_request to customer & OS
+      if (rpcErr || !rpcOrderId) {
+        throw new Error(rpcErr?.message || 'Não foi possível abrir a OS na Oficina.');
+      }
+
+      const newOrderId = String(rpcOrderId);
+
+      // Complement non-critical operational metadata on the newly created OS
       await supabase
-        .from('service_requests')
+        .from('service_orders')
         .update({
-          status: 'convertido_os',
-          converted_customer_id: customerId,
-          converted_order_id: newOrderId,
-          updated_at: nowIso,
+          priority: mapUrgencyToOsPriority(visit.urgency),
+          equip_voltage: equip.equip_voltage,
+          created_by: operatorName,
         })
-        .eq('id', visit.id);
+        .eq('id', newOrderId);
 
       const nextRows = visits.map(v =>
         v.id === visit.id
@@ -391,37 +351,26 @@ export default function SiteVisitsTab({
           </div>
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              Ativar tabela de Visitas Técnicas no Supabase (1 clique)
+              Tabela de Visitas Técnicas não localizada no Supabase
             </h2>
             <p className="text-sm text-slate-600 mt-1">
               A tabela <code className="bg-slate-100 px-1.5 py-0.5 rounded text-xs">public.service_requests</code>{' '}
-              ainda não foi criada no Supabase. Copie o SQL abaixo, execute no{' '}
-              <strong>SQL Editor</strong> do Supabase e clique em <strong>Recarregar</strong>.
-              Enquanto isso, os agendamentos do site já funcionam normalmente via WhatsApp.
+              ainda não foi criada. Aplique as migrations oficiais em{' '}
+              <code className="bg-slate-100 px-1.5 py-0.5 rounded text-xs">supabase/migrations/</code>{' '}
+              (com RLS endurecido) e clique em <strong>Recarregar</strong>. Enquanto isso, os agendamentos do site já funcionam normalmente via WhatsApp.
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={handleCopySql}
-            className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-          >
-            {copiedSql ? <Check size={15} /> : <Copy size={15} />}
-            {copiedSql ? 'SQL Copiado!' : 'Copiar SQL'}
-          </button>
-          <button
             onClick={loadVisits}
             className="flex items-center gap-1.5 border border-slate-200 hover:bg-slate-50 text-slate-700 px-4 py-2 rounded-lg text-sm font-medium transition-colors"
           >
             <RefreshCw size={15} />
-            Já executei — Recarregar
+            Recarregar
           </button>
         </div>
-
-        <pre className="bg-slate-900 text-slate-100 rounded-xl p-4 text-xs overflow-x-auto max-h-80 leading-relaxed">
-          {SERVICE_REQUESTS_SETUP_SQL}
-        </pre>
       </div>
     );
   }

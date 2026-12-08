@@ -6,7 +6,6 @@ import {
   Trash2,
   Eye,
   EyeOff,
-  Copy,
   Check,
   Database,
   RefreshCw,
@@ -39,7 +38,6 @@ import {
   BLANK_BANNER_DRAFT,
   BannerFormDraft,
   BannerScheduleStatus,
-  SITE_BANNERS_SETUP_SQL,
   SiteBannerActionType,
   SiteBannerMode,
   SiteBannerRow,
@@ -67,7 +65,6 @@ export default function SiteBannersTab({ onLiveCountChange }: SiteBannersTabProp
   const [banners, setBanners] = useState<SiteBannerRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [missingTable, setMissingTable] = useState(false);
-  const [copiedSql, setCopiedSql] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   // Modal Editor state
@@ -175,16 +172,6 @@ export default function SiteBannersTab({ onLiveCountChange }: SiteBannersTabProp
       active: false,
       sort_order: banners.length + 1,
     });
-  }
-
-  async function handleCopySql() {
-    try {
-      await navigator.clipboard.writeText(SITE_BANNERS_SETUP_SQL);
-      setCopiedSql(true);
-      setTimeout(() => setCopiedSql(false), 2500);
-    } catch {
-      setErrorMsg('Não foi possível copiar automaticamente. Selecione o bloco SQL manualmente.');
-    }
   }
 
   useEffect(() => {
@@ -412,37 +399,26 @@ export default function SiteBannersTab({ onLiveCountChange }: SiteBannersTabProp
           </div>
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              Ativar tabela de Banners / Hero no Supabase (1 clique)
+              Tabela de Banners / Hero não localizada no Supabase
             </h2>
             <p className="text-sm text-slate-600 mt-1">
               A tabela <code className="bg-slate-100 px-1.5 py-0.5 rounded text-xs">public.site_banners</code>{' '}
-              ainda não foi criada no Supabase. Copie o SQL abaixo, execute no{' '}
-              <strong>SQL Editor</strong> do Supabase e clique em <strong>Recarregar</strong>.
-              Enquanto isso, o site continua exibindo o Hero institucional padrão sem erro.
+              ainda não foi criada. Aplique as migrations oficiais em{' '}
+              <code className="bg-slate-100 px-1.5 py-0.5 rounded text-xs">supabase/migrations/</code>{' '}
+              (com RLS endurecido) e clique em <strong>Recarregar</strong>. Enquanto isso, o site continua exibindo o Hero institucional padrão sem erro.
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={handleCopySql}
-            className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-          >
-            {copiedSql ? <Check size={15} /> : <Copy size={15} />}
-            {copiedSql ? 'SQL Copiado!' : 'Copiar SQL'}
-          </button>
-          <button
             onClick={loadBanners}
             className="flex items-center gap-1.5 border border-slate-200 hover:bg-slate-50 text-slate-700 px-4 py-2 rounded-lg text-sm font-medium transition-colors"
           >
             <RefreshCw size={15} />
-            Já executei — Recarregar
+            Recarregar
           </button>
         </div>
-
-        <pre className="bg-slate-900 text-slate-100 rounded-xl p-4 text-xs overflow-x-auto max-h-80 leading-relaxed">
-          {SITE_BANNERS_SETUP_SQL}
-        </pre>
       </div>
     );
   }

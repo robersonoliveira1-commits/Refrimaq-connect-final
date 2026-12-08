@@ -6,6 +6,7 @@ import {
   ExternalLink, QrCode, Copy, Check, Tag, RotateCcw
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { resolveStorageSignedUrl } from '../lib/storageSignedUrl';
 import {
   Customer, CustomerProduct, Contact, ContactSchedule, Product,
   getContactStatus, getStatusLabel, formatDate, formatDateTime, daysSince
@@ -213,7 +214,17 @@ export default function CustomerProfile({
 
     if (customerRes.data) setCustomer(customerRes.data as Customer);
     if (productsRes.data) setProducts(productsRes.data as CustomerProduct[]);
-    if (contactsRes.data) setContacts(contactsRes.data as Contact[]);
+    if (contactsRes.data) {
+      const rawContacts = contactsRes.data as Contact[];
+      const signedContacts = await Promise.all(
+        rawContacts.map(async (c) =>
+          c.comprovante_url
+            ? { ...c, comprovante_url: await resolveStorageSignedUrl(c.comprovante_url, 'comprovantes') }
+            : c
+        )
+      );
+      setContacts(signedContacts);
+    }
     if (schedulesRes.data) setSchedules(schedulesRes.data as ContactSchedule[]);
     if (salesRes.data) setSales(salesRes.data as ProfileSaleRow[]);
     if (budgetsRes.data) setBudgets(budgetsRes.data as ProfileBudgetRow[]);

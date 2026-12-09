@@ -921,8 +921,8 @@ ${cfg.pdf_footer ? `<div style="margin-top:12px;font-size:11px;color:#64748b;pad
         const diagnosisValid = diagnosis.trim().length >= 5;
         const canConfirm = !advancingTo && (!isTechnicalFinish || diagnosisValid);
         return (
-          <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-4">
-            <div className="bg-white rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+          <div className="fixed inset-0 bg-black/60 z-[100] flex items-center justify-center p-4 pb-24 sm:pb-4">
+            <div className="bg-white rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden max-h-[80dvh] flex flex-col">
               <div className="px-5 pt-5 pb-3">
                 <h2 className="font-bold text-slate-800 text-lg mb-1 flex items-center gap-2">
                   <ArrowRight size={18} className="text-amber-500" />

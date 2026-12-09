@@ -1,4 +1,4 @@
-const CACHE_NAME = 'refrimaq-connect-v2.6.4';
+const CACHE_NAME = 'refrimaq-connect-v2.6.5';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/app_icon.png',

@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { resolveStorageSignedUrl } from '../lib/storageSignedUrl';
+import { calculateOrderFinancials } from '../lib/osCalculations';
+import { formatBrl } from '../lib/formatters';
 import { useAuth } from '../lib/auth';
 import { fetchCompanyConfig, CompanyConfig, EMPTY_CONFIG } from '../lib/companyConfig';
 
@@ -576,15 +578,17 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged, 
   function exportPDF() {
     setExportingPDF(true);
     const cfg = companyConfig;
-    const totalParts = parts.reduce((s, p) => s + p.quantity * p.unit_price, 0);
-    const totalAmount = totalParts + (order.labor_cost ?? 0);
+    const pdfFin = calculateOrderFinancials(parts, order.labor_cost, true);
+    const totalParts = pdfFin.partsTotal;
+    const totalLabor = pdfFin.laborCost;
+    const totalAmount = pdfFin.grandTotal;
 
     const logoHtml = cfg.logo_url
       ? `<img src="${cfg.logo_url}" alt="Logo" style="height:48px;object-fit:contain;max-width:120px;" />`
       : '';
 
     const partsRows = parts.length > 0
-      ? parts.map(p => `<tr><td>${p.part_name}</td><td style="text-align:center">${p.quantity}</td><td style="text-align:right">R$ ${p.unit_price.toFixed(2)}</td><td style="text-align:right">R$ ${(p.quantity * p.unit_price).toFixed(2)}</td></tr>`).join('')
+      ? parts.map(p => `<tr><td>${p.part_name}</td><td style="text-align:center">${p.quantity}</td><td style="text-align:right">${formatBrl(p.unit_price)}</td><td style="text-align:right">${formatBrl(p.quantity * p.unit_price)}</td></tr>`).join('')
       : '<tr><td colspan="4" style="text-align:center;color:#94a3b8">Nenhuma peça registrada</td></tr>';
 
     const photosHtml = attachments.length > 0
@@ -652,9 +656,9 @@ function OSDetailView({ order, profile, companyConfig, onBack, onStatusChanged, 
       <thead><tr><th>Descrição</th><th>Qtd</th><th style="text-align:right">Unit.</th><th style="text-align:right">Total</th></tr></thead>
       <tbody>${partsRows}</tbody>
       <tfoot>
-        <tr><td colspan="3" style="text-align:right;font-weight:600">Peças</td><td style="text-align:right;font-weight:600">R$ ${totalParts.toFixed(2)}</td></tr>
-        <tr><td colspan="3" style="text-align:right;font-weight:600">Mão de obra</td><td style="text-align:right;font-weight:600">R$ ${(order.labor_cost ?? 0).toFixed(2)}</td></tr>
-        <tr><td colspan="3" style="text-align:right;font-size:14px;font-weight:800;color:#16a34a">Total</td><td style="text-align:right;font-size:14px;font-weight:800;color:#16a34a">R$ ${totalAmount.toFixed(2)}</td></tr>
+        <tr><td colspan="3" style="text-align:right;font-weight:600">Peças</td><td style="text-align:right;font-weight:600">${formatBrl(totalParts)}</td></tr>
+        <tr><td colspan="3" style="text-align:right;font-weight:600">Mão de obra / Serviços</td><td style="text-align:right;font-weight:600">${formatBrl(totalLabor)}</td></tr>
+        <tr><td colspan="3" style="text-align:right;font-size:14px;font-weight:800;color:#16a34a">Total</td><td style="text-align:right;font-size:14px;font-weight:800;color:#16a34a">${formatBrl(totalAmount)}</td></tr>
       </tfoot>
     </table>
   </div>
@@ -674,8 +678,10 @@ ${cfg.pdf_footer ? `<div style="margin-top:12px;font-size:11px;color:#64748b;pad
   }
 
   const nextStages = ALLOWED_TRANSITIONS[order.status] ?? [];
-  const totalParts = parts.reduce((s, p) => s + p.quantity * p.unit_price, 0);
-  const totalAmount = totalParts + (order.labor_cost ?? 0);
+  const financials = calculateOrderFinancials(parts, order.labor_cost, true);
+  const totalParts = financials.partsTotal;
+  const totalLabor = financials.laborCost;
+  const totalAmount = financials.grandTotal;
 
   const tabs: { id: typeof activeTab; label: string; icon: typeof FileText }[] = [
     { id: 'info',      label: 'Dados',     icon: FileText },
@@ -771,11 +777,11 @@ ${cfg.pdf_footer ? `<div style="margin-top:12px;font-size:11px;color:#64748b;pad
                   <InfoRow label="Voltagem"    value={order.equip_voltage || '—'} />
                   <InfoRow label="Tipo de Gás" value={order.equip_gas || '—'} />
                 </InfoCard>
-                {(totalParts > 0 || order.labor_cost) && (
+                {totalAmount > 0 && (
                   <InfoCard title="Resumo Financeiro">
-                    <InfoRow label="Peças"      value={`R$ ${totalParts.toFixed(2)}`} />
-                    <InfoRow label="Mão de obra" value={`R$ ${(order.labor_cost ?? 0).toFixed(2)}`} />
-                    <InfoRow label="Total"      value={`R$ ${totalAmount.toFixed(2)}`} bold />
+                    <InfoRow label="Peças" value={formatBrl(totalParts)} />
+                    <InfoRow label="Mão de obra / Serviços" value={formatBrl(totalLabor)} />
+                    <InfoRow label="Total" value={formatBrl(totalAmount)} bold />
                   </InfoCard>
                 )}
               </div>
@@ -812,7 +818,7 @@ ${cfg.pdf_footer ? `<div style="margin-top:12px;font-size:11px;color:#64748b;pad
                   <div key={p.id ?? i} className="bg-white rounded-xl border border-slate-200 p-3 flex items-center gap-3">
                     <div className="flex-1 min-w-0">
                       <p className="font-medium text-slate-800 text-sm truncate">{p.part_name}</p>
-                      <p className="text-xs text-slate-500">{p.quantity}x · R$ {p.unit_price.toFixed(2)} un. = <strong>R$ {(p.quantity * p.unit_price).toFixed(2)}</strong></p>
+                      <p className="text-xs text-slate-500">{p.quantity}x · {formatBrl(p.unit_price)} un. = <strong>{formatBrl(p.quantity * p.unit_price)}</strong></p>
                     </div>
                     <button onClick={() => removePart(p)} className="p-2 text-red-400 hover:text-red-600 active:scale-90">
                       <Trash2 size={15} />
@@ -846,7 +852,7 @@ ${cfg.pdf_footer ? `<div style="margin-top:12px;font-size:11px;color:#64748b;pad
                 {parts.length > 0 && (
                   <div className="bg-white rounded-xl border border-slate-200 p-3 flex items-center justify-between">
                     <span className="text-sm font-semibold text-slate-600">Total sugerido</span>
-                    <span className="text-lg font-extrabold text-green-600">R$ {totalParts.toFixed(2)}</span>
+                    <span className="text-lg font-extrabold text-green-600">{formatBrl(totalAmount)}</span>
                   </div>
                 )}
               </div>

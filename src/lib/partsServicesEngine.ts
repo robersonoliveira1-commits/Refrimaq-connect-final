@@ -41,7 +41,103 @@ export interface StockMovementLike {
   quantity_after: number;
   reason?: string | null;
   responsible?: string | null;
+  supplier?: string | null;
+  invoice_number?: string | null;
+  invoice_url?: string | null;
   created_at: string;
+}
+
+export interface MovementPurchaseInfo {
+  supplier: string;
+  invoiceNumber: string;
+  invoiceUrl: string;
+}
+
+const SUPPLIER_TAG_RE = /\s*\[Fornecedor:\s*([^\]]+)\]/i;
+const INVOICE_NUM_TAG_RE = /\s*\[NF:\s*([^\]]+)\]/i;
+const INVOICE_URL_TAG_RE = /\s*\[NF_URL:\s*([^\]]+)\]/i;
+
+/**
+ * Encodes purchase supplier / NF metadata into `reason` as a schema-safe fallback
+ * when dedicated columns do not yet exist in `stock_movements`.
+ */
+export function encodePurchaseMetadataInReason(
+  baseReason: string,
+  info: Partial<MovementPurchaseInfo>
+): string {
+  const parts: string[] = [];
+  const cleanBase = getMovementCleanReason({ reason: baseReason });
+  if (cleanBase) parts.push(cleanBase);
+
+  const sanitize = (v: string) => v.replace(/[[\]]/g, '').trim();
+  const sup = sanitize(info.supplier ?? '');
+  const nf = sanitize(info.invoiceNumber ?? '');
+  const url = (info.invoiceUrl ?? '').replace(/[[\]]/g, '').trim();
+
+  if (sup) parts.push(`[Fornecedor: ${sup}]`);
+  if (nf) parts.push(`[NF: ${nf}]`);
+  if (url) parts.push(`[NF_URL: ${url}]`);
+
+  return parts.join(' ');
+}
+
+/**
+ * Extracts supplier, invoice number, and invoice URL from dedicated columns
+ * (preferred) or legacy/fallback tags stored inside `reason`.
+ */
+export function parseMovementPurchaseInfo(
+  m: Pick<StockMovementLike, 'reason' | 'supplier' | 'invoice_number' | 'invoice_url'> | null | undefined
+): MovementPurchaseInfo {
+  if (!m) return { supplier: '', invoiceNumber: '', invoiceUrl: '' };
+  const rawReason = m.reason ?? '';
+
+  const colSupplier = (m.supplier ?? '').trim();
+  const colInvoiceNumber = (m.invoice_number ?? '').trim();
+  const colInvoiceUrl = (m.invoice_url ?? '').trim();
+
+  const tagSupplier = rawReason.match(SUPPLIER_TAG_RE)?.[1]?.trim() ?? '';
+  const tagInvoiceNumber = rawReason.match(INVOICE_NUM_TAG_RE)?.[1]?.trim() ?? '';
+  const tagInvoiceUrl = rawReason.match(INVOICE_URL_TAG_RE)?.[1]?.trim() ?? '';
+
+  return {
+    supplier: colSupplier || tagSupplier,
+    invoiceNumber: colInvoiceNumber || tagInvoiceNumber,
+    invoiceUrl: colInvoiceUrl || tagInvoiceUrl,
+  };
+}
+
+/**
+ * Returns the human-readable `reason` without encoded fallback metadata tags.
+ */
+export function getMovementCleanReason(
+  m: Pick<StockMovementLike, 'reason'> | null | undefined
+): string {
+  const raw = m?.reason ?? '';
+  return raw
+    .replace(SUPPLIER_TAG_RE, '')
+    .replace(INVOICE_NUM_TAG_RE, '')
+    .replace(INVOICE_URL_TAG_RE, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Builds the financial expense description for a stock purchase movement,
+ * enriching it with supplier and NF number when provided.
+ */
+export function buildPurchaseExpenseDescription(
+  quantity: number,
+  productName: string,
+  info?: Partial<MovementPurchaseInfo>
+): string {
+  const base = `Compra de ${quantity}x ${productName}`;
+  const sup = (info?.supplier ?? '').trim();
+  const nf = (info?.invoiceNumber ?? '').trim();
+
+  if (sup && nf) return `${base} — Fornecedor: ${sup} (NF ${nf})`;
+  if (sup) return `${base} — Fornecedor: ${sup}`;
+  if (nf) return `${base} (NF ${nf})`;
+  return base;
 }
 
 export interface PdvCartItem {
@@ -680,11 +776,14 @@ export function buildMovementsCsv(movements: StockMovementLike[]): string {
     'Antes',
     'Depois',
     'Motivo',
+    'Fornecedor',
+    'NF de Compra',
     'Responsável',
   ].join(';');
 
   const rows = movements.map(m => {
     const delta = getMovementSignedDelta(m);
+    const purchase = parseMovementPurchaseInfo(m);
     return [
       csvEscape(formatLocalDateBR(m.created_at)),
       csvEscape(m.product_name),
@@ -692,7 +791,9 @@ export function buildMovementsCsv(movements: StockMovementLike[]): string {
       delta > 0 ? `+${delta}` : String(delta),
       String(m.quantity_before ?? 0),
       String(m.quantity_after ?? 0),
-      csvEscape(m.reason),
+      csvEscape(getMovementCleanReason(m)),
+      csvEscape(purchase.supplier),
+      csvEscape(purchase.invoiceNumber),
       csvEscape(m.responsible),
     ].join(';');
   });

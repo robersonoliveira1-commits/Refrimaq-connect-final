@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabase';
 import { compressImageFile } from '../utils/imageCompressor';
+import { encodePurchaseMetadataInReason } from '../lib/partsServicesEngine';
 
 export interface PartProduct {
   id: string;
@@ -42,6 +43,9 @@ export interface StockMovementRow {
   quantity_after: number;
   reason: string;
   responsible: string;
+  supplier?: string | null;
+  invoice_number?: string | null;
+  invoice_url?: string | null;
   created_at: string;
 }
 
@@ -159,13 +163,129 @@ export async function fetchMovementsAndProducts(): Promise<{
     fetchAllPages<PartProduct>((from, to) =>
       supabase
         .from('products')
-        .select('id,name,stock_quantity,unit,cost_price')
+        .select('id,name,manufacturer,stock_quantity,unit,cost_price')
         .eq('active', true)
         .order('name')
         .range(from, to)
     ),
   ]);
   return { movements, products };
+}
+
+const MAX_INVOICE_FILE_BYTES = 15 * 1024 * 1024; // 15 MB
+
+/**
+ * Uploads a purchase invoice (PDF or image) to `expenses-attachments` (private bucket),
+ * falling back to `company-assets` if unavailable.
+ */
+export async function uploadPurchaseInvoice(file: File): Promise<string> {
+  if (file.size > MAX_INVOICE_FILE_BYTES) {
+    throw new Error('O arquivo da NF ultrapassa o limite de 15 MB.');
+  }
+
+  const isImage = file.type.startsWith('image/');
+  const fileToUpload = isImage ? await compressImageFile(file, 1600, 1600, 0.8) : file;
+  const rawExt = (fileToUpload.name.split('.').pop() || (isImage ? 'jpg' : 'pdf'))
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  const ext = rawExt || (isImage ? 'jpg' : 'pdf');
+  const fileName = `nf_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
+  const contentType = fileToUpload.type || (ext === 'pdf' ? 'application/pdf' : 'image/jpeg');
+
+  const primary = await supabase.storage
+    .from('expenses-attachments')
+    .upload(`purchase-invoices/${fileName}`, fileToUpload, { upsert: true, contentType });
+
+  if (!primary.error && primary.data) {
+    return supabase.storage.from('expenses-attachments').getPublicUrl(primary.data.path).data
+      .publicUrl;
+  }
+
+  const fallback = await supabase.storage
+    .from('company-assets')
+    .upload(`receipts/${fileName}`, fileToUpload, { upsert: true, contentType });
+
+  if (fallback.error || !fallback.data) {
+    throw fallback.error || primary.error || new Error('Falha no upload da NF de compra');
+  }
+  return supabase.storage.from('company-assets').getPublicUrl(fallback.data.path).data.publicUrl;
+}
+
+function isMissingColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = (err.code ?? '').toUpperCase();
+  const msg = (err.message ?? '').toLowerCase();
+  return (
+    code === 'PGRST204' ||
+    code === '42703' ||
+    msg.includes('could not find') ||
+    msg.includes('does not exist') ||
+    msg.includes('schema cache')
+  );
+}
+
+/**
+ * Schema-safe insert into `stock_movements`:
+ * Tries dedicated `supplier`, `invoice_number`, `invoice_url` columns first;
+ * if the DB migration has not been applied yet, falls back to encoding the
+ * metadata inside `reason` so no data is lost.
+ */
+export async function insertStockMovement(payload: {
+  product_id: string;
+  product_name: string;
+  movement_type: string;
+  quantity: number;
+  quantity_before: number;
+  quantity_after: number;
+  reason: string;
+  responsible: string;
+  supplier?: string;
+  invoice_number?: string;
+  invoice_url?: string;
+}): Promise<{ error: { message: string } | null }> {
+  const supplier = (payload.supplier ?? '').trim();
+  const invoiceNumber = (payload.invoice_number ?? '').trim();
+  const invoiceUrl = (payload.invoice_url ?? '').trim();
+  const hasPurchaseMeta = Boolean(supplier || invoiceNumber || invoiceUrl);
+
+  const baseRecord = {
+    product_id: payload.product_id,
+    product_name: payload.product_name,
+    movement_type: payload.movement_type,
+    quantity: payload.quantity,
+    quantity_before: payload.quantity_before,
+    quantity_after: payload.quantity_after,
+    reason: payload.reason,
+    responsible: payload.responsible,
+  };
+
+  if (!hasPurchaseMeta) {
+    const { error } = await supabase.from('stock_movements').insert(baseRecord);
+    return { error };
+  }
+
+  const { error: richErr } = await supabase.from('stock_movements').insert({
+    ...baseRecord,
+    supplier,
+    invoice_number: invoiceNumber,
+    invoice_url: invoiceUrl,
+  });
+
+  if (!richErr || !isMissingColumnError(richErr)) {
+    return { error: richErr };
+  }
+
+  const fallbackReason = encodePurchaseMetadataInReason(payload.reason, {
+    supplier,
+    invoiceNumber,
+    invoiceUrl,
+  });
+
+  const { error: fallbackErr } = await supabase.from('stock_movements').insert({
+    ...baseRecord,
+    reason: fallbackReason,
+  });
+  return { error: fallbackErr };
 }
 
 export async function fetchAuditsAndProducts(): Promise<{

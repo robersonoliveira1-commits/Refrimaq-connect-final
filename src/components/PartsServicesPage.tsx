@@ -4,10 +4,11 @@ import {
   Plus, Pencil, Trash2, Loader2, X, Save, Search, Download, Upload,
   AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight,
   Printer, RefreshCw, ArrowLeftRight, TrendingUp, Eye, Barcode, ShoppingCart,
-  DollarSign, Calendar,
+  DollarSign, Calendar, FileText, Building2, Paperclip, ExternalLink,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { removeStorageFileIfUnused } from '../lib/storageCleanup';
+import { resolveStorageSignedUrl } from '../lib/storageSignedUrl';
 import { useAuth } from '../lib/auth';
 import { logFinancialAudit } from '../lib/osStockSync';
 import { toLocalDateKey, formatLocalDateBR } from '../lib/financeEngine';
@@ -25,10 +26,12 @@ import {
   fetchAuditsAndProducts,
   fetchInventoryReportData,
   fetchMovementsAndProducts,
+  insertStockMovement,
   saveServiceItem,
   softDeleteProduct,
   softDeleteService,
   uploadPartPhoto,
+  uploadPurchaseInvoice,
 } from '../services/partsServicesService';
 import {
   ManualMovementType,
@@ -38,6 +41,9 @@ import {
   computeManualMovement,
   getMovementSignedDelta,
   getExpenseIntegrationKind,
+  parseMovementPurchaseInfo,
+  getMovementCleanReason,
+  buildPurchaseExpenseDescription,
   computeGrossMarginPercent,
   filterMovementsByPeriod,
   computeInventoryReport,
@@ -1296,6 +1302,13 @@ function MovimentacoesTab({
   const [expenseStatus, setExpenseStatus] = useState<'pago' | 'pendente'>('pago');
   const [expenseDate, setExpenseDate] = useState<string>(toLocalDateKey(new Date()));
 
+  // Purchase NF & Supplier (Compra)
+  const [purchaseSupplier, setPurchaseSupplier] = useState('');
+  const [purchaseInvoiceNumber, setPurchaseInvoiceNumber] = useState('');
+  const [purchaseInvoiceFile, setPurchaseInvoiceFile] = useState<File | null>(null);
+  const invoiceInputRef = useRef<HTMLInputElement>(null);
+  const [openingInvoiceId, setOpeningInvoiceId] = useState<string | null>(null);
+
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -1338,11 +1351,27 @@ function MovimentacoesTab({
       setLaunchExpense(true);
       setExpenseStatus('pago');
       setExpenseDate(toLocalDateKey(new Date()));
+      setPurchaseSupplier(prod.manufacturer?.trim() || '');
+      setPurchaseInvoiceNumber('');
+      setPurchaseInvoiceFile(null);
       setFormError(null);
       setShowModal(true);
     }
     onConsumedInitialProduct();
   }, [initialProductId, loading, products, userName, onConsumedInitialProduct]);
+
+  const supplierSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of movements) {
+      const sup = parseMovementPurchaseInfo(m).supplier;
+      if (sup) set.add(sup);
+    }
+    for (const p of products) {
+      const mfr = (p.manufacturer ?? '').trim();
+      if (mfr) set.add(mfr);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [movements, products]);
 
   const selectedProduct = useMemo(
     () => products.find(p => p.id === form.product_id),
@@ -1379,6 +1408,9 @@ function MovimentacoesTab({
     setLaunchExpense(true);
     setExpenseStatus('pago');
     setExpenseDate(toLocalDateKey(new Date()));
+    setPurchaseSupplier('');
+    setPurchaseInvoiceNumber('');
+    setPurchaseInvoiceFile(null);
     setShowModal(true);
   }
 
@@ -1391,6 +1423,21 @@ function MovimentacoesTab({
     }));
     setExpenseUnitCost(Number(prod?.cost_price) || 0);
     setUpdateProductCost(false);
+    if (!purchaseSupplier.trim() && prod?.manufacturer?.trim()) {
+      setPurchaseSupplier(prod.manufacturer.trim());
+    }
+  }
+
+  async function handleOpenInvoice(movementId: string, rawUrl: string) {
+    setOpeningInvoiceId(movementId);
+    try {
+      const resolved = await resolveStorageSignedUrl(rawUrl, 'expenses-attachments');
+      if (resolved) {
+        window.open(resolved, '_blank', 'noopener,noreferrer');
+      }
+    } finally {
+      setOpeningInvoiceId(null);
+    }
   }
 
   async function handleRegister() {
@@ -1402,6 +1449,19 @@ function MovimentacoesTab({
 
     setSaving(true);
     try {
+      const isPurchase = expenseSpec?.kind === 'purchase';
+      let uploadedInvoiceUrl = '';
+      if (isPurchase && purchaseInvoiceFile) {
+        try {
+          uploadedInvoiceUrl = await uploadPurchaseInvoice(purchaseInvoiceFile);
+        } catch (upErr) {
+          const msg = upErr instanceof Error ? upErr.message : 'Falha ao enviar arquivo da NF.';
+          setFormError(`Erro ao anexar NF de compra: ${msg}`);
+          setSaving(false);
+          return;
+        }
+      }
+
       // Read LIVE stock from DB to avoid overwriting concurrent changes
       const { data: liveProd, error: fetchErr } = await supabase
         .from('products')
@@ -1433,7 +1493,7 @@ function MovimentacoesTab({
         stock_quantity: calc.after,
         updated_at: nowIso,
       };
-      if (expenseSpec?.kind === 'purchase' && launchExpense && updateProductCost && expenseUnitCost > 0) {
+      if (isPurchase && launchExpense && updateProductCost && expenseUnitCost > 0) {
         prodUpdate.cost_price = expenseUnitCost;
       }
 
@@ -1449,7 +1509,10 @@ function MovimentacoesTab({
       }
 
       const responsibleFinal = form.responsible.trim() || userName;
-      const { error: insErr } = await supabase.from('stock_movements').insert({
+      const supplierFinal = isPurchase ? purchaseSupplier.trim() : '';
+      const invoiceNumberFinal = isPurchase ? purchaseInvoiceNumber.trim() : '';
+
+      const { error: insErr } = await insertStockMovement({
         product_id: form.product_id,
         product_name: liveProd.name,
         movement_type: form.movement_type,
@@ -1458,6 +1521,9 @@ function MovimentacoesTab({
         quantity_after: calc.after,
         reason: form.reason.trim() || (form.movement_type === 'ajuste' ? 'Ajuste manual' : ''),
         responsible: responsibleFinal,
+        supplier: supplierFinal,
+        invoice_number: invoiceNumberFinal,
+        invoice_url: uploadedInvoiceUrl,
       });
 
       if (insErr) {
@@ -1473,10 +1539,12 @@ function MovimentacoesTab({
         const chosenDate = expenseDate || toLocalDateKey(new Date());
 
         if (totalAmount > 0) {
-          const description =
-            expenseSpec.kind === 'purchase'
-              ? `Compra de ${calc.movementQuantity}x ${liveProd.name}`
-              : `Baixa de Estoque (${form.reason}) - ${calc.movementQuantity}x ${liveProd.name}`;
+          const description = isPurchase
+            ? buildPurchaseExpenseDescription(calc.movementQuantity, liveProd.name, {
+                supplier: supplierFinal,
+                invoiceNumber: invoiceNumberFinal,
+              })
+            : `Baixa de Estoque (${form.reason}) - ${calc.movementQuantity}x ${liveProd.name}`;
 
           const { data: createdExp, error: expErr } = await supabase
             .from('expenses')
@@ -1488,7 +1556,7 @@ function MovimentacoesTab({
               paid_at: expenseStatus === 'pago' ? chosenDate : null,
               status: expenseStatus,
               recurrence: 'única',
-              attachment_url: '',
+              attachment_url: uploadedInvoiceUrl,
               cost_center_id: null,
             })
             .select('id')
@@ -1511,6 +1579,9 @@ function MovimentacoesTab({
                 amount: totalAmount,
                 status: expenseStatus,
                 date: chosenDate,
+                ...(supplierFinal ? { supplier: supplierFinal } : {}),
+                ...(invoiceNumberFinal ? { invoice_number: invoiceNumberFinal } : {}),
+                ...(uploadedInvoiceUrl ? { invoice_url: uploadedInvoiceUrl } : {}),
               },
             });
           }
@@ -1532,10 +1603,13 @@ function MovimentacoesTab({
   const filtered = useMemo(() => {
     const q = safeLower(search.trim());
     return movements.filter(m => {
+      const purchase = parseMovementPurchaseInfo(m);
       const matchSearch =
         !q ||
         safeLower(m.product_name).includes(q) ||
-        safeLower(m.reason).includes(q) ||
+        safeLower(getMovementCleanReason(m)).includes(q) ||
+        safeLower(purchase.supplier).includes(q) ||
+        safeLower(purchase.invoiceNumber).includes(q) ||
         safeLower(m.responsible).includes(q);
       const matchType = !typeFilter || m.movement_type === typeFilter;
       const dateKey = toLocalDateKey(m.created_at);
@@ -1568,7 +1642,7 @@ function MovimentacoesTab({
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-48">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Pesquisar peça, motivo ou responsável..." className={inputCls + ' pl-8'} />
+          <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Pesquisar peça, motivo, fornecedor, NF ou responsável..." className={inputCls + ' pl-8'} />
         </div>
         <select value={typeFilter} onChange={e => setTypeFilter(e.target.value)} className={inputCls + ' w-auto'}>
           <option value="">Todos os tipos</option>
@@ -1598,21 +1672,24 @@ function MovimentacoesTab({
       ) : (
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px]">
+            <table className="w-full min-w-[860px]">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200">
-                  {['Data', 'Peça', 'Tipo', 'Variação', 'Antes → Depois', 'Motivo', 'Responsável'].map(h => (
+                  {['Data', 'Peça', 'Tipo', 'Variação', 'Antes → Depois', 'Motivo', 'Fornecedor / NF', 'Responsável'].map(h => (
                     <th key={h} className="px-3 py-2.5 text-left text-xs font-semibold text-slate-500 uppercase">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {paged.length === 0 ? (
-                  <tr><td colSpan={7} className="text-center py-12 text-slate-400 text-sm">Nenhuma movimentação encontrada.</td></tr>
+                  <tr><td colSpan={8} className="text-center py-12 text-slate-400 text-sm">Nenhuma movimentação encontrada.</td></tr>
                 ) : paged.map(m => {
                   const cfg = TYPE_CONFIG[m.movement_type] ?? TYPE_CONFIG.ajuste;
                   const Icon = cfg.icon;
                   const signedDelta = getMovementSignedDelta(m);
+                  const cleanReason = getMovementCleanReason(m);
+                  const purchase = parseMovementPurchaseInfo(m);
+                  const hasPurchaseMeta = Boolean(purchase.supplier || purchase.invoiceNumber || purchase.invoiceUrl);
                   return (
                     <tr key={m.id} className="border-b border-slate-100 hover:bg-slate-50">
                       <td className="px-3 py-2.5 text-xs text-slate-500 whitespace-nowrap">{fmtDateTime(m.created_at)}</td>
@@ -1626,7 +1703,44 @@ function MovimentacoesTab({
                         {signedDelta > 0 ? `+${signedDelta}` : signedDelta}
                       </td>
                       <td className="px-3 py-2.5 text-xs text-slate-500 font-mono">{m.quantity_before} → {m.quantity_after}</td>
-                      <td className="px-3 py-2.5 text-sm text-slate-600">{m.reason || '—'}</td>
+                      <td className="px-3 py-2.5 text-sm text-slate-600">{cleanReason || '—'}</td>
+                      <td className="px-3 py-2.5 text-xs text-slate-600">
+                        {hasPurchaseMeta ? (
+                          <div className="space-y-1">
+                            {purchase.supplier && (
+                              <div className="font-medium text-slate-700 flex items-center gap-1">
+                                <Building2 size={11} className="text-slate-400 flex-shrink-0" />
+                                <span className="truncate max-w-[160px]" title={purchase.supplier}>{purchase.supplier}</span>
+                              </div>
+                            )}
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {purchase.invoiceNumber && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold text-[11px]">
+                                  <FileText size={10} /> NF {purchase.invoiceNumber}
+                                </span>
+                              )}
+                              {purchase.invoiceUrl && (
+                                <button
+                                  type="button"
+                                  disabled={openingInvoiceId === m.id}
+                                  onClick={() => handleOpenInvoice(m.id, purchase.invoiceUrl)}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 font-semibold text-[11px] transition-colors disabled:opacity-50"
+                                  title="Abrir NF de compra anexada"
+                                >
+                                  {openingInvoiceId === m.id ? (
+                                    <Loader2 size={10} className="animate-spin" />
+                                  ) : (
+                                    <ExternalLink size={10} />
+                                  )}
+                                  Ver NF
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 text-sm text-slate-500">{m.responsible || '—'}</td>
                     </tr>
                   );
@@ -1750,6 +1864,92 @@ function MovimentacoesTab({
                 <label className={labelCls}>Responsável</label>
                 <input type="text" value={form.responsible} onChange={e => setForm(f => ({ ...f, responsible: e.target.value }))} className={inputCls} placeholder="Nome do responsável" />
               </div>
+
+              {/* Dados da Compra: Fornecedor & NF de Compra */}
+              {expenseSpec?.kind === 'purchase' && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
+                    <FileText size={13} className="text-amber-600" />
+                    Dados da Compra (Fornecedor &amp; NF)
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] font-semibold text-amber-900 block mb-1 flex items-center gap-1">
+                        <Building2 size={11} /> Fornecedor
+                      </label>
+                      <input
+                        type="text"
+                        list="purchase-supplier-suggestions"
+                        value={purchaseSupplier}
+                        onChange={e => setPurchaseSupplier(e.target.value)}
+                        className={inputCls + ' py-1.5 text-xs'}
+                        placeholder="Ex: Metalfrio, Danfoss..."
+                      />
+                      <datalist id="purchase-supplier-suggestions">
+                        {supplierSuggestions.map(s => (
+                          <option key={s} value={s} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-amber-900 block mb-1 flex items-center gap-1">
+                        <FileText size={11} /> Nº da NF de Compra
+                      </label>
+                      <input
+                        type="text"
+                        value={purchaseInvoiceNumber}
+                        onChange={e => setPurchaseInvoiceNumber(e.target.value)}
+                        className={inputCls + ' py-1.5 text-xs'}
+                        placeholder="Ex: 12345"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-amber-900 block mb-1 flex items-center gap-1">
+                      <Paperclip size={11} /> Anexo da NF de Compra (PDF ou imagem)
+                    </label>
+                    <input
+                      ref={invoiceInputRef}
+                      type="file"
+                      accept="application/pdf,image/*"
+                      className="hidden"
+                      onChange={e => {
+                        const file = e.target.files?.[0] ?? null;
+                        setPurchaseInvoiceFile(file);
+                        e.target.value = '';
+                      }}
+                    />
+                    {purchaseInvoiceFile ? (
+                      <div className="flex items-center justify-between gap-2 bg-white border border-amber-200 rounded-lg px-2.5 py-1.5 text-xs">
+                        <span className="flex items-center gap-1.5 text-slate-700 truncate">
+                          <FileText size={13} className="text-amber-600 flex-shrink-0" />
+                          <span className="truncate" title={purchaseInvoiceFile.name}>
+                            {purchaseInvoiceFile.name}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPurchaseInvoiceFile(null)}
+                          className="p-0.5 text-slate-400 hover:text-red-500 rounded flex-shrink-0"
+                          title="Remover arquivo"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => invoiceInputRef.current?.click()}
+                        className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-amber-300 bg-white/80 hover:bg-white text-xs font-medium text-amber-800 transition-colors"
+                      >
+                        <Upload size={13} /> Anexar NF de compra (opcional)
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Configurable Financial Integration (A2) */}
               {expenseSpec && (

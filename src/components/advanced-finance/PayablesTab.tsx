@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../../lib/supabase';
+import { resolveStorageSignedUrl } from '../../lib/storageSignedUrl';
 import { Expense, CostCenter } from '../../lib/types';
 import { CreditCard, Plus, Loader2, RefreshCw, X, FileText, Trash2, Calendar, AlertCircle } from 'lucide-react';
 import imageCompression from 'browser-image-compression';
@@ -151,6 +152,13 @@ export default function PayablesTab() {
     loadAll();
   }
 
+  async function handleOpenAttachment(rawUrl: string) {
+    const resolved = await resolveStorageSignedUrl(rawUrl, 'expenses-attachments');
+    if (resolved) {
+      window.open(resolved, '_blank', 'noopener,noreferrer');
+    }
+  }
+
   async function handleDelete(expense: Expense) {
     if (!confirm('Tem certeza que deseja excluir esta conta a pagar?')) return;
     const { error } = await supabase.from('expenses').delete().eq('id', expense.id);
@@ -265,9 +273,14 @@ export default function PayablesTab() {
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-center gap-2">
                       {e.attachment_url && (
-                        <a href={e.attachment_url} target="_blank" rel="noreferrer" className="text-amber-500 hover:text-amber-600 flex items-center gap-1 text-xs font-medium" title="Ver anexo">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAttachment(e.attachment_url)}
+                          className="text-amber-500 hover:text-amber-600 flex items-center gap-1 text-xs font-medium p-1 rounded-lg transition-colors"
+                          title="Ver anexo / NF"
+                        >
                           <FileText size={16} />
-                        </a>
+                        </button>
                       )}
                       <button onClick={() => handleDelete(e)} className="text-red-400 hover:text-red-600 p-1 rounded-lg transition-colors" title="Excluir">
                         <Trash2 size={16} />

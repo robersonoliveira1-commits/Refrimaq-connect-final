@@ -4,7 +4,10 @@ import { formatBrl } from '../lib/formatters';
 import { formatLocalDateBR } from '../lib/financeEngine';
 import {
   TECH_PAYMENT_METHOD_LABELS,
+  TECH_PERCENT_DEFAULT,
+  WORKSHOP_PERCENT_DEFAULT,
   calculateTechnicianSplit,
+  roundMoney,
 } from '../lib/technicianPaymentsEngine';
 import { TechnicianPayment, TechnicianPaymentItem } from '../lib/types';
 
@@ -228,9 +231,16 @@ export async function generateTechnicianPaymentReceiptPdf(
 
   y += 6;
   const split = calculateTechnicianSplit(
-    Number(payment.labor_total || 0),
-    Number(payment.tech_percent || 70),
-    Number(payment.workshop_percent || 30)
+    Number(payment.labor_total ?? 0),
+    Number(payment.tech_percent ?? TECH_PERCENT_DEFAULT),
+    payment.workshop_percent != null ? Number(payment.workshop_percent) : undefined
+  );
+  const actualAmountDue =
+    payment.amount_due != null ? roundMoney(Number(payment.amount_due)) : split.amountDue;
+  const actualWorkshopShare = roundMoney(Math.max(0, split.laborTotal - actualAmountDue));
+  const actualTechPercent = Number(payment.tech_percent ?? TECH_PERCENT_DEFAULT);
+  const actualWorkshopPercent = Number(
+    payment.workshop_percent ?? Math.max(0, roundMoney(100 - actualTechPercent)) ?? WORKSHOP_PERCENT_DEFAULT
   );
 
   pdf.setFillColor(...lightBg);
@@ -242,13 +252,13 @@ export async function generateTechnicianPaymentReceiptPdf(
   pdf.setTextColor(...mutedSlate);
   pdf.setFont('helvetica', 'normal');
   pdf.text('Total de Mão de Obra (100%):', marginX + 4, y + 7);
-  pdf.text(`Parte Oficina (${split.workshopPercent}% — informativo):`, marginX + 4, y + 13.5);
+  pdf.text(`Parte Oficina (${actualWorkshopPercent}% — informativo):`, marginX + 4, y + 13.5);
 
   pdf.setTextColor(...darkSlate);
   pdf.setFont('helvetica', 'bold');
   pdf.text(formatBrl(split.laborTotal), pageWidth - marginX - 4, y + 7, { align: 'right' });
   pdf.setFont('helvetica', 'normal');
-  pdf.text(formatBrl(split.workshopShare), pageWidth - marginX - 4, y + 13.5, { align: 'right' });
+  pdf.text(formatBrl(actualWorkshopShare), pageWidth - marginX - 4, y + 13.5, { align: 'right' });
 
   pdf.setDrawColor(...borderGray);
   pdf.line(marginX + 4, y + 16.5, pageWidth - marginX - 4, y + 16.5);
@@ -256,8 +266,8 @@ export async function generateTechnicianPaymentReceiptPdf(
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(11);
   pdf.setTextColor(...emerald);
-  pdf.text(`VALOR PAGO AO TÉCNICO (${split.techPercent}%):`, marginX + 4, y + 21.8);
-  pdf.text(formatBrl(Number(payment.amount_due || split.amountDue)), pageWidth - marginX - 4, y + 21.8, {
+  pdf.text(`VALOR PAGO AO TÉCNICO (${actualTechPercent}%):`, marginX + 4, y + 21.8);
+  pdf.text(formatBrl(actualAmountDue), pageWidth - marginX - 4, y + 21.8, {
     align: 'right',
   });
 
@@ -269,7 +279,7 @@ export async function generateTechnicianPaymentReceiptPdf(
 
   const quitacao =
     `Declaro, para os devidos fins, que recebi de ${companyTitle} a importância líquida de ` +
-    `${formatBrl(Number(payment.amount_due || split.amountDue))} referente aos ${split.techPercent}% de mão de obra ` +
+    `${formatBrl(actualAmountDue)} referente aos ${actualTechPercent}% de mão de obra ` +
     `das Ordens de Serviço e lançamentos listados acima (${periodLabel}), dando plena e geral quitação ` +
     `quanto aos valores discriminados neste recibo.`;
 

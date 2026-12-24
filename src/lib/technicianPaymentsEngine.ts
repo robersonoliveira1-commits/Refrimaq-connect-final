@@ -74,23 +74,67 @@ export function roundMoney(value: number | null | undefined): number {
   return Math.round((safe + Number.EPSILON) * 100) / 100;
 }
 
+export function parsePtBrMoneyInput(raw: string): number | null {
+  const cleaned = raw.trim().replace(/R\$\s*/gi, '').replace(/\s+/g, '');
+  if (!cleaned) return null;
+  const normalized = cleaned.includes(',')
+    ? cleaned.replace(/\./g, '').replace(',', '.')
+    : cleaned;
+  if (!/^-?\d+(\.\d+)?$/.test(normalized)) return null;
+  const value = Number(normalized);
+  return Number.isFinite(value) ? value : null;
+}
+
 /**
  * R2 & R4: Base = somente mão de obra.
- * amount_due = round(total_mao_de_obra × 0,70; 2), arredondado uma única vez sobre o total.
+ * Padrão 70/30: amount_due = round(total_mao_de_obra × (techPercent/100); 2),
+ * arredondado uma única vez sobre o total. Aceita percentual customizado.
  */
 export function calculateTechnicianSplit(
   laborTotal: number,
   techPercent = TECH_PERCENT_DEFAULT,
-  workshopPercent = WORKSHOP_PERCENT_DEFAULT
+  workshopPercent?: number
 ): TechnicianSplitResult {
   const safeTotal = roundMoney(Math.max(0, Number(laborTotal) || 0));
-  const amountDue = roundMoney(safeTotal * (techPercent / 100));
+  const safeTechPercent = roundMoney(
+    Math.min(999.99, Math.max(0, Number.isFinite(techPercent) ? techPercent : TECH_PERCENT_DEFAULT))
+  );
+  const safeWorkshopPercent =
+    workshopPercent !== undefined && Number.isFinite(workshopPercent)
+      ? roundMoney(Math.max(0, workshopPercent))
+      : roundMoney(Math.max(0, 100 - safeTechPercent));
+  const amountDue = roundMoney(safeTotal * (safeTechPercent / 100));
   const workshopShare = roundMoney(Math.max(0, safeTotal - amountDue));
+  return {
+    laborTotal: safeTotal,
+    techPercent: safeTechPercent,
+    workshopPercent: safeWorkshopPercent,
+    amountDue,
+    workshopShare,
+  };
+}
+
+/**
+ * Calcula a divisão quando o administrador edita manualmente o valor em R$ a ser pago ao técnico.
+ * Mantém o valor exato informado e deriva o percentual efetivo e a parte da oficina.
+ */
+export function calculateTechnicianSplitFromCustomAmount(
+  laborTotal: number,
+  customAmountDue: number
+): TechnicianSplitResult {
+  const safeTotal = roundMoney(Math.max(0, Number(laborTotal) || 0));
+  const safeAmount = roundMoney(Math.max(0, Number(customAmountDue) || 0));
+  const techPercent =
+    safeTotal > 0
+      ? roundMoney(Math.min(999.99, Math.max(0, (safeAmount / safeTotal) * 100)))
+      : TECH_PERCENT_DEFAULT;
+  const workshopPercent = safeTotal > 0 ? roundMoney(Math.max(0, 100 - techPercent)) : 0;
+  const workshopShare = roundMoney(Math.max(0, safeTotal - safeAmount));
   return {
     laborTotal: safeTotal,
     techPercent,
     workshopPercent,
-    amountDue,
+    amountDue: safeAmount,
     workshopShare,
   };
 }

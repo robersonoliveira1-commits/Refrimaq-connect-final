@@ -4,10 +4,12 @@ import {
   TECH_PAYMENT_EXPENSE_CATEGORY,
   buildExpenseMirrorPayload,
   calculateTechnicianSplit,
+  calculateTechnicianSplitFromCustomAmount,
   detectPaymentDivergences,
   getOrderCompetenceMonth,
   groupReleaseQueueByTechnician,
   isOrderEligibleForTechPayment,
+  parsePtBrMoneyInput,
   validateManualItem,
   validateMarkAsPaidInput,
 } from '../src/lib/technicianPaymentsEngine';
@@ -194,6 +196,37 @@ test('C6/R6 & R9: marcar pago exige comprovante/data/forma e monta espelho em ex
 test('Competência pelo mês do paid_at sem deslocamento UTC-3', () => {
   assert.equal(getOrderCompetenceMonth('2026-12-01'), '2026-12');
   assert.equal(getOrderCompetenceMonth('2026-11-30T15:00:00Z'), '2026-11');
+});
+
+test('Edição manual do percentual e do valor em R$ a ser pago ao técnico (padrão 70%)', () => {
+  // Percentual customizado calcula workshopPercent automaticamente (100 - techPercent)
+  const split60 = calculateTechnicianSplit(86, 60);
+  assert.equal(split60.techPercent, 60);
+  assert.equal(split60.workshopPercent, 40);
+  assert.equal(split60.amountDue, 51.6);
+  assert.equal(split60.workshopShare, 34.4);
+
+  const split100 = calculateTechnicianSplit(86, 100);
+  assert.equal(split100.techPercent, 100);
+  assert.equal(split100.workshopPercent, 0);
+  assert.equal(split100.amountDue, 86);
+  assert.equal(split100.workshopShare, 0);
+
+  // Valor customizado em R$ preserva exatamente o valor digitado e deriva % + parte oficina
+  const custom = calculateTechnicianSplitFromCustomAmount(86, 60);
+  assert.equal(custom.laborTotal, 86);
+  assert.equal(custom.amountDue, 60);
+  assert.equal(custom.workshopShare, 26);
+  assert.equal(custom.techPercent, 69.77);
+  assert.equal(custom.workshopPercent, 30.23);
+
+  // Parser PT-BR de moeda
+  assert.equal(parsePtBrMoneyInput('60,20'), 60.2);
+  assert.equal(parsePtBrMoneyInput('1.250,50'), 1250.5);
+  assert.equal(parsePtBrMoneyInput('60.20'), 60.2);
+  assert.equal(parsePtBrMoneyInput('R$ 80,00'), 80);
+  assert.equal(parsePtBrMoneyInput(''), null);
+  assert.equal(parsePtBrMoneyInput('abc'), null);
 });
 
 console.log(`All ${passed} technicianPaymentsEngine tests passed!`);

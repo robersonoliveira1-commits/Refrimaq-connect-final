@@ -20,6 +20,7 @@ import {
   ExternalLink,
   Paperclip,
   Users,
+  RotateCcw,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { formatBrl } from '../../lib/formatters';
@@ -32,15 +33,16 @@ import {
   EligibleServiceOrder,
   TECH_PAYMENT_METHOD_LABELS,
   TECH_PERCENT_DEFAULT,
-  WORKSHOP_PERCENT_DEFAULT,
   buildExpenseMirrorPayload,
   calculateTechnicianSplit,
+  calculateTechnicianSplitFromCustomAmount,
   detectPaymentDivergences,
   getMonthDateRange,
   getOrderCompetenceMonth,
   getTechnicianPaymentStatusMeta,
   groupReleaseQueueByTechnician,
   isOrderEligibleForTechPayment,
+  parsePtBrMoneyInput,
   roundMoney,
   validateManualItem,
   validateMarkAsPaidInput,
@@ -127,6 +129,9 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
   const [manualDesc, setManualDesc] = useState<string>('');
   const [manualAmount, setManualAmount] = useState<string>('');
   const [manualError, setManualError] = useState<string | null>(null);
+  const [draftTechPercent, setDraftTechPercent] = useState<number>(TECH_PERCENT_DEFAULT);
+  const [draftPercentInput, setDraftPercentInput] = useState<string>(String(TECH_PERCENT_DEFAULT));
+  const [draftCustomAmountInput, setDraftCustomAmountInput] = useState<string | null>(null);
   const [savingDraft, setSavingDraft] = useState<boolean>(false);
 
   // Detail Modal
@@ -323,8 +328,27 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
       .filter(o => selectedOrderIds.has(o.id))
       .reduce((sum, o) => sum + Number(o.labor_cost || 0), 0);
     const manualLabor = manualItems.reduce((sum, m) => sum + m.amount, 0);
-    return calculateTechnicianSplit(osLabor + manualLabor, TECH_PERCENT_DEFAULT, WORKSHOP_PERCENT_DEFAULT);
-  }, [modalAvailableOrders, selectedOrderIds, manualItems]);
+    const totalLabor = roundMoney(osLabor + manualLabor);
+
+    if (draftCustomAmountInput !== null) {
+      const parsedAmount = parsePtBrMoneyInput(draftCustomAmountInput);
+      return calculateTechnicianSplitFromCustomAmount(
+        totalLabor,
+        parsedAmount !== null && parsedAmount >= 0 ? parsedAmount : 0
+      );
+    }
+
+    return calculateTechnicianSplit(totalLabor, draftTechPercent);
+  }, [modalAvailableOrders, selectedOrderIds, manualItems, draftCustomAmountInput, draftTechPercent]);
+
+  const isCustomSplitActive =
+    draftCustomAmountInput !== null || Math.abs(draftTechPercent - TECH_PERCENT_DEFAULT) > 0.001;
+
+  function resetDraftSplitToDefault() {
+    setDraftTechPercent(TECH_PERCENT_DEFAULT);
+    setDraftPercentInput(String(TECH_PERCENT_DEFAULT));
+    setDraftCustomAmountInput(null);
+  }
 
   function openNewPaymentModal(preselectTechId?: string) {
     const range = getMonthDateRange(monthFilter === 'all' ? getTodayLocalKey().slice(0, 7) : monthFilter);
@@ -341,6 +365,9 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
     setManualDesc('');
     setManualAmount('');
     setManualError(null);
+    setDraftTechPercent(TECH_PERCENT_DEFAULT);
+    setDraftPercentInput(String(TECH_PERCENT_DEFAULT));
+    setDraftCustomAmountInput(null);
 
     // Pre-select eligible orders for targetTech in that range
     const initialSelected = new Set<string>();
@@ -387,6 +414,17 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
     setManualDesc('');
     setManualAmount('');
     setManualError(null);
+    const savedPct = Number(payment.tech_percent ?? TECH_PERCENT_DEFAULT);
+    const savedLabor = Number(payment.labor_total ?? 0);
+    const savedDue = Number(payment.amount_due ?? 0);
+    const expectedFromPct = calculateTechnicianSplit(savedLabor, savedPct).amountDue;
+    setDraftTechPercent(savedPct);
+    setDraftPercentInput(String(savedPct));
+    setDraftCustomAmountInput(
+      Math.abs(savedDue - expectedFromPct) > 0.009
+        ? savedDue.toFixed(2).replace('.', ',')
+        : null
+    );
     setSelectedPaymentId(null);
     setShowCreateModal(true);
   }
@@ -434,10 +472,28 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
       return;
     }
 
+    const split = draftTotals;
+    if (draftCustomAmountInput !== null) {
+      const parsedCustom = parsePtBrMoneyInput(draftCustomAmountInput);
+      if (parsedCustom === null || parsedCustom <= 0) {
+        setFeedback({
+          type: 'error',
+          text: 'Informe um valor válido maior que zero para o pagamento ao técnico.',
+        });
+        return;
+      }
+    }
+    if (split.amountDue <= 0) {
+      setFeedback({
+        type: 'error',
+        text: 'O valor a ser pago ao técnico deve ser maior que zero.',
+      });
+      return;
+    }
+
     setSavingDraft(true);
     setFeedback(null);
     try {
-      const split = draftTotals;
       let paymentId = editingPaymentId;
 
       if (editingPaymentId) {
@@ -449,8 +505,8 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
             due_date: draftDueDate || null,
             notes: draftNotes.trim() || null,
             labor_total: split.laborTotal,
-            tech_percent: TECH_PERCENT_DEFAULT,
-            workshop_percent: WORKSHOP_PERCENT_DEFAULT,
+            tech_percent: split.techPercent,
+            workshop_percent: split.workshopPercent,
             amount_due: split.amountDue,
           })
           .eq('id', editingPaymentId)
@@ -471,8 +527,8 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
             period_start: draftPeriodStart,
             period_end: draftPeriodEnd,
             labor_total: split.laborTotal,
-            tech_percent: TECH_PERCENT_DEFAULT,
-            workshop_percent: WORKSHOP_PERCENT_DEFAULT,
+            tech_percent: split.techPercent,
+            workshop_percent: split.workshopPercent,
             amount_due: split.amountDue,
             status: 'pendente',
             due_date: draftDueDate || null,
@@ -528,7 +584,10 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
           period_start: draftPeriodStart,
           period_end: draftPeriodEnd,
           labor_total: split.laborTotal,
+          tech_percent: split.techPercent,
+          workshop_percent: split.workshopPercent,
           amount_due: split.amountDue,
+          custom_amount_override: draftCustomAmountInput !== null,
           os_count: chosenOrders.length,
           manual_count: manualItems.length,
         },
@@ -1133,7 +1192,7 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
                       <th className="px-4 py-3">Período</th>
                       <th className="px-4 py-3 text-center">Itens</th>
                       <th className="px-4 py-3 text-right">Mão de Obra</th>
-                      <th className="px-4 py-3 text-right">Devido (70%)</th>
+                      <th className="px-4 py-3 text-right">Devido ao Técnico</th>
                       <th className="px-4 py-3">Vencimento / Pgto</th>
                       <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3 text-right">Ações</th>
@@ -1177,7 +1236,12 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
                             {formatBrl(Number(p.labor_total || 0))}
                           </td>
                           <td className="px-4 py-3 text-right font-bold text-slate-900">
-                            {formatBrl(Number(p.amount_due || 0))}
+                            <div>{formatBrl(Number(p.amount_due || 0))}</div>
+                            {Math.abs(Number(p.tech_percent ?? TECH_PERCENT_DEFAULT) - TECH_PERCENT_DEFAULT) > 0.01 && (
+                              <div className="text-[10px] font-semibold text-amber-600">
+                                ({Number(p.tech_percent)}%)
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-3 text-xs text-slate-500">
                             {p.paid_at
@@ -1426,20 +1490,92 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
                 />
               </div>
 
-              {/* Live Totals */}
-              <div className="grid grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-4">
-                <div>
-                  <div className="text-xs text-slate-500">Total Mão de Obra (100%)</div>
-                  <div className="text-lg font-black text-slate-800">{formatBrl(draftTotals.laborTotal)}</div>
+              {/* Live Totals (70% padrão, editável por % ou valor R$) */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
+                  <div>
+                    <div className="text-xs text-slate-500">Total Mão de Obra (100%)</div>
+                    <div className="text-lg font-black text-slate-800 mt-1">
+                      {formatBrl(draftTotals.laborTotal)}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-xs text-emerald-700 font-semibold flex items-center gap-1">
+                        Técnico
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          aria-label="Percentual do técnico"
+                          value={draftPercentInput}
+                          onChange={e => {
+                            const raw = e.target.value;
+                            setDraftPercentInput(raw);
+                            setDraftCustomAmountInput(null);
+                            const parsed = parsePtBrMoneyInput(raw);
+                            if (parsed !== null && parsed >= 0 && parsed <= 999.99) {
+                              setDraftTechPercent(parsed);
+                            }
+                          }}
+                          className="w-14 text-center text-xs font-bold text-emerald-800 bg-white border border-emerald-300 rounded-md px-1 py-0.5 outline-none focus:ring-2 focus:ring-emerald-400"
+                        />
+                        <span>%</span>
+                      </span>
+                      {isCustomSplitActive && (
+                        <button
+                          type="button"
+                          onClick={resetDraftSplitToDefault}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 hover:text-amber-800 bg-amber-100 hover:bg-amber-200/80 px-1.5 py-0.5 rounded-md transition-colors"
+                          title="Voltar para o padrão de 70%"
+                        >
+                          <RotateCcw size={10} /> 70%
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center bg-white border border-emerald-300 rounded-lg px-2.5 py-1 focus-within:ring-2 focus-within:ring-emerald-400">
+                      <span className="text-sm font-bold text-emerald-700 mr-1.5">R$</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        aria-label="Valor a ser pago ao técnico"
+                        value={
+                          draftCustomAmountInput !== null
+                            ? draftCustomAmountInput
+                            : draftTotals.amountDue.toFixed(2).replace('.', ',')
+                        }
+                        onChange={e => {
+                          const raw = e.target.value;
+                          setDraftCustomAmountInput(raw);
+                          const parsed = parsePtBrMoneyInput(raw);
+                          if (parsed !== null && parsed >= 0 && draftTotals.laborTotal > 0) {
+                            const derived = calculateTechnicianSplitFromCustomAmount(
+                              draftTotals.laborTotal,
+                              parsed
+                            );
+                            setDraftTechPercent(derived.techPercent);
+                            setDraftPercentInput(String(derived.techPercent));
+                          }
+                        }}
+                        className="w-full text-base font-black text-emerald-600 bg-transparent outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-slate-500">
+                      Oficina ({draftTotals.workshopPercent}% — registro)
+                    </div>
+                    <div className="text-lg font-bold text-slate-600 mt-1">
+                      {formatBrl(draftTotals.workshopShare)}
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <div className="text-xs text-emerald-700 font-semibold">Técnico (70%)</div>
-                  <div className="text-lg font-black text-emerald-600">{formatBrl(draftTotals.amountDue)}</div>
-                </div>
-                <div>
-                  <div className="text-xs text-slate-500">Oficina (30% — registro)</div>
-                  <div className="text-lg font-bold text-slate-600">{formatBrl(draftTotals.workshopShare)}</div>
-                </div>
+                {isCustomSplitActive && (
+                  <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                    Valor personalizado em relação ao padrão de 70% ({formatBrl(calculateTechnicianSplit(draftTotals.laborTotal).amountDue)}). Clique em <strong>70%</strong> para restaurar o cálculo padrão.
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1530,7 +1666,7 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
                 </div>
                 <div>
                   <div className="text-xs text-emerald-700 font-semibold">
-                    Técnico ({selectedPayment.tech_percent}%)
+                    Técnico ({Number(selectedPayment.tech_percent ?? TECH_PERCENT_DEFAULT)}%)
                   </div>
                   <div className="text-lg font-black text-emerald-600">
                     {formatBrl(Number(selectedPayment.amount_due || 0))}
@@ -1538,15 +1674,21 @@ export default function TechnicianPaymentsTab({ profile }: TechnicianPaymentsTab
                 </div>
                 <div>
                   <div className="text-xs text-slate-500">
-                    Oficina ({selectedPayment.workshop_percent}%)
+                    Oficina (
+                    {Number(
+                      selectedPayment.workshop_percent ??
+                        Math.max(0, roundMoney(100 - Number(selectedPayment.tech_percent ?? TECH_PERCENT_DEFAULT)))
+                    )}
+                    %)
                   </div>
                   <div className="text-lg font-bold text-slate-600">
                     {formatBrl(
-                      calculateTechnicianSplit(
-                        Number(selectedPayment.labor_total || 0),
-                        Number(selectedPayment.tech_percent || 70),
-                        Number(selectedPayment.workshop_percent || 30)
-                      ).workshopShare
+                      roundMoney(
+                        Math.max(
+                          0,
+                          Number(selectedPayment.labor_total || 0) - Number(selectedPayment.amount_due || 0)
+                        )
+                      )
                     )}
                   </div>
                 </div>

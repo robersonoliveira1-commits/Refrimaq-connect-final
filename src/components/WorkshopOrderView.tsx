@@ -17,6 +17,13 @@ import {
   logFinancialAudit,
   logOsStageTransition,
 } from '../lib/osStockSync';
+import {
+  CustomerEquipmentRecord,
+  buildEquipmentDisplayLabel,
+  findMatchingCustomerEquipment,
+  hasMeaningfulEquipmentIdentity,
+  mergeEquipmentUpdatePayload,
+} from '../lib/equipmentDedupEngine';
 
 interface Customer { id: string; name: string; city: string; phone: string }
 interface Technician { id: string; full_name: string }
@@ -146,6 +153,9 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
   const [equipSearchQuery, setEquipSearchQuery] = useState('');
   const [foundEquipments, setFoundEquipments] = useState<any[]>([]);
   const [searchingEquip, setSearchingEquip] = useState(false);
+  const [customerEquipments, setCustomerEquipments] = useState<CustomerEquipmentRecord[]>([]);
+  const [loadingCustomerEquips, setLoadingCustomerEquips] = useState(false);
+  const [isRegisteringNewEquip, setIsRegisteringNewEquip] = useState(false);
 
   async function searchEquipments(query: string) {
     setEquipSearchQuery(query);
@@ -312,41 +322,67 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
     if (!isNew) loadOrder();
   }, [isNew, loadOrder]);
 
-  async function handleOpenQRModal() {
-    if (!order.equipment_id && (order.equip_type || order.equip_brand || order.equip_model || order.equip_serial)) {
-      setSaving(true);
-      const serial = order.equip_serial?.trim() || '';
-      let eqId = null;
-      if (serial) {
-        const { data } = await supabase
-          .from('customer_equipments')
-          .select('id')
-          .eq('customer_id', order.customer_id)
-          .eq('equip_serial', serial)
-          .maybeSingle();
-        if (data) {
-          eqId = data.id;
-        }
-      }
-      
-      if (!eqId) {
-        const { data } = await supabase
-          .from('customer_equipments')
-          .insert({
-            customer_id: order.customer_id,
-            equip_type: order.equip_type || '',
-            equip_brand: order.equip_brand || '',
-            equip_model: order.equip_model || '',
-            equip_serial: serial,
-            equip_gas: order.equip_gas || '',
-            equip_voltage: order.equip_voltage || '',
-          })
-          .select('id')
-          .single();
-        if (data) eqId = data.id;
-      }
+  useEffect(() => {
+    const cid = order.customer_id;
+    if (!cid) {
+      setCustomerEquipments([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingCustomerEquips(true);
+    supabase
+      .from('customer_equipments')
+      .select('id, customer_id, equip_type, equip_brand, equip_model, equip_serial, equip_gas, equip_voltage, created_at')
+      .eq('customer_id', cid)
+      .order('created_at', { ascending: false })
+      .then(({ data }) => {
+        if (cancelled) return;
+        const list = (data as unknown as CustomerEquipmentRecord[]) ?? [];
+        setCustomerEquipments(list);
+        setLoadingCustomerEquips(false);
 
-      if (eqId) {
+        // Na abertura de OS nova, se o cliente só tem 1 máquina cadastrada e ainda não há vínculo/dados digitados, pré-seleciona automaticamente
+        if (isNew && list.length === 1) {
+          setOrder(prev => {
+            if (prev.equipment_id || hasMeaningfulEquipmentIdentity(prev)) return prev;
+            const only = list[0];
+            return {
+              ...prev,
+              equipment_id: only.id,
+              equip_type: only.equip_type || '',
+              equip_brand: only.equip_brand || '',
+              equip_model: only.equip_model || '',
+              equip_serial: only.equip_serial || '',
+              equip_gas: only.equip_gas || '',
+              equip_voltage: only.equip_voltage || '',
+            };
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [order.customer_id, isNew]);
+
+  function applyExistingEquipment(eq: CustomerEquipmentRecord) {
+    setIsRegisteringNewEquip(false);
+    setOrder(o => ({
+      ...o,
+      equipment_id: eq.id,
+      equip_type: eq.equip_type || '',
+      equip_brand: eq.equip_brand || '',
+      equip_model: eq.equip_model || '',
+      equip_serial: eq.equip_serial || '',
+      equip_gas: eq.equip_gas || '',
+      equip_voltage: eq.equip_voltage || '',
+    }));
+  }
+
+  async function handleOpenQRModal() {
+    if (!order.equipment_id && hasMeaningfulEquipmentIdentity(order)) {
+      setSaving(true);
+      const eqId = await syncEquipmentRecord();
+      if (eqId && order.id) {
         await supabase
           .from('service_orders')
           .update({ equipment_id: eqId })
@@ -452,51 +488,61 @@ export default function WorkshopOrderView({ orderId, onBack, onMenuClick, onSele
   }
 
   async function syncEquipmentRecord(): Promise<string | null> {
-    let equipmentId = order.equipment_id || null;
-    const hasEquipmentData = order.equip_type || order.equip_brand || order.equip_model || order.equip_serial;
+    if (!order.customer_id) return order.equipment_id || null;
 
-    if (hasEquipmentData && order.customer_id) {
-      const serial = order.equip_serial?.trim() || '';
-      let existingEquip: { id: string } | null = null;
+    // 1. Carrega todas as máquinas do cliente para deduplicação inteligente (ID, S/N normalizado ou assinatura)
+    const { data: existingRows } = await supabase
+      .from('customer_equipments')
+      .select('id, customer_id, equip_type, equip_brand, equip_model, equip_serial, equip_gas, equip_voltage')
+      .eq('customer_id', order.customer_id);
+    const existingList = (existingRows as unknown as CustomerEquipmentRecord[]) ?? [];
 
-      if (serial) {
-        const { data } = await supabase
-          .from('customer_equipments')
-          .select('id')
-          .eq('customer_id', order.customer_id)
-          .eq('equip_serial', serial)
-          .maybeSingle();
-        existingEquip = data as { id: string } | null;
-      }
+    const { match } = findMatchingCustomerEquipment(order, existingList);
 
-      const equipData = {
-        customer_id: order.customer_id,
-        equip_type: order.equip_type || '',
-        equip_brand: order.equip_brand || '',
-        equip_model: order.equip_model || '',
-        equip_serial: serial,
-        equip_gas: order.equip_gas || '',
-        equip_voltage: order.equip_voltage || '',
-      };
-
-      if (existingEquip) {
-        equipmentId = existingEquip.id;
-        await supabase
-          .from('customer_equipments')
-          .update(equipData)
-          .eq('id', equipmentId);
-      } else {
-        const { data } = await supabase
-          .from('customer_equipments')
-          .insert(equipData)
-          .select('id')
-          .single();
-        if (data) {
-          equipmentId = (data as { id: string }).id;
-        }
-      }
+    if (match) {
+      const merged = mergeEquipmentUpdatePayload(match, order);
+      await supabase
+        .from('customer_equipments')
+        .update(merged)
+        .eq('id', match.id);
+      return match.id;
     }
-    return equipmentId;
+
+    // 2. Sem match: NUNCA cria máquina fantasma vazia (exige S/N válido ou Marca + Modelo)
+    if (!hasMeaningfulEquipmentIdentity(order)) {
+      return null;
+    }
+
+    const insertPayload = {
+      customer_id: order.customer_id,
+      equip_type: (order.equip_type || '').trim(),
+      equip_brand: (order.equip_brand || '').trim(),
+      equip_model: (order.equip_model || '').trim(),
+      equip_serial: (order.equip_serial || '').trim(),
+      equip_gas: (order.equip_gas || '').trim(),
+      equip_voltage: (order.equip_voltage || '').trim(),
+    };
+
+    const { data, error } = await supabase
+      .from('customer_equipments')
+      .insert(insertPayload)
+      .select('id')
+      .single();
+
+    if (error && error.code === '23505') {
+      // Condição de corrida no índice único: recarrega e vincula à máquina já existente
+      const { data: refreshed } = await supabase
+        .from('customer_equipments')
+        .select('id, customer_id, equip_type, equip_brand, equip_model, equip_serial, equip_gas, equip_voltage')
+        .eq('customer_id', order.customer_id);
+      const retry = findMatchingCustomerEquipment(
+        order,
+        (refreshed as unknown as CustomerEquipmentRecord[]) ?? []
+      );
+      if (retry.match) return retry.match.id;
+    }
+
+    return data ? (data as { id: string }).id : null;
   }
 
   async function persistPartsForOrder(targetOrderId: string): Promise<void> {
@@ -1587,6 +1633,64 @@ ${attachments.length > 0 ? `
                   </button>
                 )}
               </div>
+
+              {/* Seletor de Máquinas Cadastradas do Cliente (evita duplicação) */}
+              {!isReadOnly && order.customer_id && (customerEquipments.length > 0 || loadingCustomerEquips) && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-amber-800 uppercase tracking-wider">
+                      Máquinas Cadastradas deste Cliente ({customerEquipments.length})
+                    </label>
+                    {order.equipment_id && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        <CheckCircle2 size={11} />
+                        Vinculada à ficha #{order.equipment_id.slice(0, 8).toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                  <select
+                    value={order.equipment_id ?? (isRegisteringNewEquip ? '__NEW__' : '')}
+                    onChange={e => {
+                      const val = e.target.value;
+                      if (val === '__NEW__') {
+                        setIsRegisteringNewEquip(true);
+                        setOrder(o => ({
+                          ...o,
+                          equipment_id: null,
+                          equip_type: '',
+                          equip_brand: '',
+                          equip_model: '',
+                          equip_serial: '',
+                          equip_gas: '',
+                          equip_voltage: '',
+                        }));
+                        return;
+                      }
+                      if (!val) {
+                        setIsRegisteringNewEquip(false);
+                        setOrder(o => ({ ...o, equipment_id: null }));
+                        return;
+                      }
+                      const chosen = customerEquipments.find(eq => eq.id === val);
+                      if (chosen) applyExistingEquipment(chosen);
+                    }}
+                    className="w-full bg-white border border-amber-300 rounded-lg px-3 py-2 text-sm text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                  >
+                    <option value="">— Selecione uma máquina já cadastrada (recomendado) —</option>
+                    {customerEquipments.map(eq => (
+                      <option key={eq.id} value={eq.id}>
+                        {buildEquipmentDisplayLabel(eq)}
+                      </option>
+                    ))}
+                    <option value="__NEW__">+ Cadastrar nova máquina para este cliente</option>
+                  </select>
+                  {!order.equipment_id && !isRegisteringNewEquip && (
+                    <p className="text-[11px] text-amber-700">
+                      Selecione a máquina acima para vincular ao histórico existente sem duplicar cadastro.
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Search Bar for Machine Autofill */}
               {isNew && !isReadOnly && (

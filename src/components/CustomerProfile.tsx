@@ -23,6 +23,11 @@ import {
   getLocalTodayFileStamp,
   maskDocument,
 } from '../lib/customersEngine';
+import {
+  buildEquipmentDisplayLabel,
+  findMatchingCustomerEquipment,
+  hasMeaningfulEquipmentIdentity,
+} from '../lib/equipmentDedupEngine';
 import Header from './Header';
 
 const CONTACT_TYPE_ICONS: Record<string, React.ReactNode> = {
@@ -396,8 +401,8 @@ export default function CustomerProfile({
 
   async function saveEquipForm(e: React.FormEvent) {
     e.preventDefault();
-    if (!equipForm.equip_type.trim() && !equipForm.equip_brand.trim() && !equipForm.equip_model.trim()) {
-      setActionError('Preencha pelo menos tipo, marca ou modelo do equipamento.');
+    if (!hasMeaningfulEquipmentIdentity(equipForm)) {
+      setActionError('Informe o Nº de Série ou preencha Marca e Modelo para evitar cadastros incompletos.');
       return;
     }
     setSavingEquip(true);
@@ -412,6 +417,17 @@ export default function CustomerProfile({
       equip_gas: equipForm.equip_gas.trim(),
       equip_voltage: equipForm.equip_voltage.trim(),
     };
+
+    if (!equipForm.id) {
+      const { match, reason } = findMatchingCustomerEquipment(payload, equipments);
+      if (match) {
+        setSavingEquip(false);
+        setActionError(
+          `Esta máquina já está cadastrada para este cliente (${reason === 'serial' ? 'mesmo Nº de Série' : 'mesma marca/modelo'}): ${buildEquipmentDisplayLabel(match)}. Selecione-a na lista em vez de duplicar.`
+        );
+        return;
+      }
+    }
 
     const res = equipForm.id
       ? await supabase.from('customer_equipments').update(payload).eq('id', equipForm.id).select('id').single()

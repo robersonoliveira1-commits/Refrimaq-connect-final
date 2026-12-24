@@ -4,6 +4,7 @@ export const PRIVATE_STORAGE_BUCKETS = new Set([
   'comprovantes',
   'service-order-attachments',
   'expenses-attachments',
+  'technician-payments',
 ]);
 
 const DEFAULT_SIGNED_URL_TTL_SECONDS = 3600;

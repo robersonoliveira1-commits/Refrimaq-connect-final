@@ -29,4 +29,5 @@ dist_test/
 patch-*.js
 fix-*.js
 vite.config.ts.timestamp-*
+*.tsbuildinfo
 

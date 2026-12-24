@@ -195,3 +195,52 @@ export interface FinancialAuditLog {
   changes: any;
   created_at: string;
 }
+
+export type TechnicianPaymentStatus = 'pendente' | 'pago' | 'assinado' | 'cancelado';
+export type TechnicianPaymentMethod = 'pix' | 'transferencia' | 'dinheiro' | 'outro';
+
+export interface TechnicianPaymentItem {
+  id: string;
+  payment_id: string;
+  service_order_id: string | null;
+  labor_cost_snapshot: number;
+  description: string;
+  created_at: string;
+  // optional joined fields
+  service_orders?: {
+    id: string;
+    order_number: number;
+    status: string;
+    status_financeiro: string | null;
+    paid_at: string | null;
+    labor_cost: number | null;
+    customers?: { name?: string } | null;
+  } | null;
+}
+
+export interface TechnicianPayment {
+  id: string;
+  technician_id: string;
+  period_start: string;
+  period_end: string;
+  labor_total: number;
+  tech_percent: number;
+  workshop_percent: number;
+  amount_due: number;
+  status: TechnicianPaymentStatus;
+  due_date: string | null;
+  paid_at: string | null;
+  payment_method: TechnicianPaymentMethod | null;
+  transfer_receipt_url: string | null;
+  receipt_pdf_url: string | null;
+  signature_url: string | null;
+  signed_at: string | null;
+  notes: string | null;
+  expense_id: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  // optional joined fields
+  technician?: { id: string; full_name: string } | null;
+  items?: TechnicianPaymentItem[];
+}

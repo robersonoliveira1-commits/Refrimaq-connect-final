@@ -1,22 +1,24 @@
 import { useState } from 'react';
-import { FileText, CreditCard, BarChart3, Users } from 'lucide-react';
-import { UserProfile } from '../lib/types';
+import { FileText, CreditCard, BarChart3, Users, Wallet } from 'lucide-react';
+import { UserProfile } from '../lib/auth';
 import PayablesTab from './advanced-finance/PayablesTab';
 import ReceivablesTab from './advanced-finance/ReceivablesTab';
 import CashFlowTab from './advanced-finance/CashFlowTab';
 import TechnicianPerformanceTab from './advanced-finance/TechnicianPerformanceTab';
+import TechnicianPaymentsTab from './advanced-finance/TechnicianPaymentsTab';
 
 interface AdvancedFinanceProps {
   profile: UserProfile | null;
 }
 
 export default function AdvancedFinance({ profile }: AdvancedFinanceProps) {
-  const [activeTab, setActiveTab] = useState<'receivables' | 'payables' | 'cashflow' | 'performance'>('receivables');
+  const [activeTab, setActiveTab] = useState<'receivables' | 'payables' | 'cashflow' | 'tech_payments' | 'performance'>('receivables');
 
   const tabs = [
     { id: 'receivables', label: 'Contas a Receber', icon: FileText, allowed: ['admin', 'financeiro'] },
     { id: 'payables', label: 'Contas a Pagar', icon: CreditCard, allowed: ['admin', 'financeiro'] },
     { id: 'cashflow', label: 'Fluxo de Caixa', icon: BarChart3, allowed: ['admin', 'financeiro'] },
+    { id: 'tech_payments', label: 'Pagamentos de Técnicos', icon: Wallet, allowed: ['admin'] },
     { id: 'performance', label: 'Desempenho Técnico', icon: Users, allowed: ['admin'] },
   ];
 
@@ -43,6 +45,7 @@ export default function AdvancedFinance({ profile }: AdvancedFinanceProps) {
         {activeTab === 'receivables' && <ReceivablesTab />}
         {activeTab === 'payables' && <PayablesTab />}
         {activeTab === 'cashflow' && <CashFlowTab />}
+        {activeTab === 'tech_payments' && profile?.role === 'admin' && <TechnicianPaymentsTab profile={profile} />}
         {activeTab === 'performance' && profile?.role === 'admin' && <TechnicianPerformanceTab />}
       </div>
     </div>
